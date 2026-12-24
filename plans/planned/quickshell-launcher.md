@@ -284,6 +284,8 @@ Advisory, self-reported confidence 92/100; N1–N6 reproduced by Neon offscreen 
 
 Performance candidates Neon named for the measured phase, none applied: query at once on mode changes, Back and completions (applied in the fix batch for a different reason: the empty list after a mode change); no or a shorter typing pause in fast modes; `Theme` as a singleton, cached icon paths and reused row delegates; `step()` without building two arrays per key; fewer processes in the wrapper's warm path and a finer poll at start.
 
+Fixes merged: T1–T3 and N9 at `edb0e25` (worker commits `6201353`..`13470eb`), N1–N8, N10 and N11 at `f390a5d` (worker commits `48d51d1`..`bb7709f`). Scope checked and diffs read by the orchestrator; on the merged tree 286 unit tests, 163 offscreen interface tests, lint, three live runs in a row and `./dev.sh bench --quick` pass. Notes: a late `close` of an activation whose mode was left still closes the window, because its action has started; `stop` repeats `qs kill` until `qs` reports no instance, and cannot end an instance that is frozen completely; the guard for a `ready` after the helper's end has no test, because Quickshell never delivered such a line in five tries; the worker found and fixed a second cause of the `test_files` failures (the word "budget" fuzzy-matched every path when the random session name held a "g"). The query after a mode change, Back and a completion is now sent at once.
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.

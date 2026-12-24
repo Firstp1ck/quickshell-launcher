@@ -28,7 +28,7 @@ Every step is a command of `./dev.sh`.
 | Command | What it does | What it needs |
 | --- | --- | --- |
 | `lint` | Checks the QML files, the shell scripts and the Python syntax | `qmllint` of Qt 6, `shellcheck` |
-| `test` | Runs all Python tests except the nested ones | The packages the launcher needs, see the README |
+| `test` | Runs all Python tests except the nested ones | The packages the launcher needs, see the README; `lua` for the test of the Hyprland snippet, which is skipped without it |
 | `qml-test` | Tests the interface without a window | `qmltestrunner` of Qt 6 |
 | `render <folder>` | Draws the interface in every state to PNG files | Qt 6 |
 | `nested-smoke` | Checks that the nested session itself works | The tools of the nested session |
@@ -55,6 +55,20 @@ session=$(./dev.sh nested start)
 ```
 
 A session you forget ends by itself after four hours.
+
+To use the launcher by hand in such a session, `tests/nested/review.py` adds a home with made-up data and starts the launcher with recorded actions, so nothing you activate runs:
+
+```bash
+session=$(python3 -B tests/nested/review.py start --dir <folder>)
+python3 -B tests/nested/review.py launcher "$session" toggle
+python3 -B tests/nested/review.py type "$session" "qxal"
+python3 -B tests/nested/review.py key "$session" Down Return
+python3 -B tests/nested/review.py look "$session"
+python3 -B tests/nested/review.py shot "$session" picture.png
+python3 -B tests/nested/review.py stop "$session"
+```
+
+`look` prints what the window shows and every action the launcher would have run. The folder must not lie below one called `tmp`, because the repository search skips those.
 
 Two things cannot be tested there. No pointer device exists, so hovering, clicking and scrolling are covered only by the interface tests. Rendering happens in software, so neither smoothness nor times carry over to a real desktop.
 
