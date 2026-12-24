@@ -10,6 +10,17 @@ TextField {
     signal activated(string key)
     signal escaped()
 
+    property bool forgetting: false // while the text changes only for forgetEdits()
+
+    // Ends the undo history and keeps the text. Qt drops the history when a different text is assigned, and only then.
+    function forgetEdits() {
+        const kept = text
+        forgetting = true
+        text = kept + " "
+        text = kept
+        forgetting = false
+    }
+
     implicitHeight: theme.field
     leftPadding: 10
     color: theme.ink

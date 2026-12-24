@@ -105,6 +105,27 @@ TestCase {
         app.hide()
         compare([app.rows, field().text, app.mainRows], [[], "", paths])
     }
+    function test_undo_after_reopening_does_not_bring_back_deleted_text() {
+        start()
+        for (const key of ["a", "b"]) keyClick(key)
+        for (let count = 0; count < 2; count++) keyClick(Qt.Key_Backspace)
+        compare(field().text, "")
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        verify(field().text !== "") // within one opening undo works
+        while (field().text) keyClick(Qt.Key_Backspace)
+        app.hide()
+        app.show()
+        rows(paths)
+        stage.sent = []
+        keySequence(StandardKey.Undo)
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(field().text, "")
+        keyClick(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        compare([field().text, app.text], ["", ""])
+        compare(stage.sent, [])
+        keyClick("c")
+        compare([field().text, app.text], ["c", "c"])
+    }
     function test_hide_stops_a_paused_query() {
         start()
         enter("files")
@@ -459,6 +480,18 @@ TestCase {
         compare(field().placeholderText, "Search applications…")
         verify(field().activeFocus)
     }
+    function test_a_mode_change_empties_the_list() {
+        start()
+        keyClick(Qt.Key_Return)
+        effect("mode", {mode: "clipboard", text: "", placeholder: "", back: "← Back"})
+        compare([app.rows, stage.results.count, app.selected], [[], 0, -1])
+        tryVerify(() => ops().includes("query"))
+        rows(names(["private"], "clipboard"))
+        keyClick(Qt.Key_Escape)
+        compare([app.mode, app.rows, stage.results.count], ["main", [], 0])
+        rows(paths)
+        compare([app.rows, app.selected], [paths, 0])
+    }
     function test_escape_goes_back_one_level_at_a_time() {
         start()
         enter("conversions")
@@ -618,6 +651,49 @@ TestCase {
         rows(data.rows)
         compare(app.selected, data.selected)
     }
+    function test_changed_follows_the_selected_row_data() {
+        const [a, b, c, d] = many(4)
+        const twin = {kind: "clipboard", title: "same"}
+        const app1 = {kind: "app", title: "Editor", detail: "One"}
+        const app2 = {kind: "app", title: "Editor", detail: "Two"}
+        return [{tag: "a row above is gone", before: [a, b, c, d], down: 2, after: [a, c, d], selected: 1},
+                {tag: "a new row above", before: [a, b, c], down: 1, after: [d, a, b, c], selected: 2},
+                {tag: "it is gone", before: [a, b, c, d], down: 2, after: [a, b, d], selected: 0},
+                {tag: "another detail", before: [app1, app2], down: 1, after: [app2, app1], selected: 0},
+                {tag: "the second of two alike", before: [twin, a, twin], down: 2, after: [b, twin, a, twin], selected: 3}]
+    }
+    function test_changed_follows_the_selected_row(data) {
+        start(data.before)
+        for (let count = 0; count < data.down; count++) keyClick(Qt.Key_Down)
+        app.receive({event: "changed", modes: ["main"]})
+        rows(data.after)
+        compare(app.selected, data.selected)
+        stage.sent = []
+        keyClick(Qt.Key_Return)
+        compare(stage.next().row, data.selected)
+    }
+    function test_changed_keeps_a_moved_row_in_view() {
+        start(many(40))
+        for (let count = 0; count < 8; count++) keyClick(Qt.Key_Down)
+        const list = stage.results
+        const top = list.contentY
+        app.receive({event: "changed", modes: ["main"]})
+        rows(names(["x", "y", "z", "u", "v", "w"]).concat(many(40)))
+        compare(app.selected, 14)
+        compare(list.contentY, 15 * 46 - list.height) // no further than needed
+        app.receive({event: "changed", modes: ["main"]})
+        rows(many(40))
+        compare(app.selected, 8)
+        compare(list.contentY, Math.min(8 * 46, 15 * 46 - list.height))
+        verify(top !== list.contentY)
+    }
+    function test_changed_does_not_scroll_to_a_row_out_of_view() {
+        start(many(40))
+        stage.results.contentY = 1000
+        app.receive({event: "changed", modes: ["main"]})
+        rows(names(["x"]).concat(many(40)))
+        compare([app.selected, stage.results.contentY], [1, 1000])
+    }
     function test_changed_keeps_the_position() {
         start(many(40))
         for (let count = 0; count < 20; count++) keyClick(Qt.Key_Down)
@@ -761,6 +837,51 @@ TestCase {
         verify(tip.text.endsWith(long))
         keyClick(Qt.Key_Escape)
         compare(stage.closings, 1) // the tooltip does not take the key
+    }
+    function test_tip_covers_neither_its_row_nor_the_status_line_data() {
+        const rows = []
+        for (const length of [6, 40, 400])
+            for (const index of [0, 2, 4]) rows.push({tag: length + " folders, row " + index, length: length, index: index})
+        return rows
+    }
+    function test_tip_covers_neither_its_row_nor_the_status_line(data) {
+        suite.width = stage.width = 480
+        suite.height = stage.height = 360
+        const long = "/home/robin/" + "folder/".repeat(data.length) + "end"
+        start(Array.from({length: 9}, () => ({kind: "path", title: "File: end " + "x".repeat(60), detail: long})))
+        app.receive({event: "status", text: "A long message about the index. ".repeat(5), tone: "error"})
+        waitForRendering(app)
+        const row = stage.row(data.index)
+        mouseMove(row, 50, 5)
+        let tip = null
+        tryVerify(() => { tip = findChild(row, "tip"); return tip?.opened }, 1500)
+        const frame = tip.background.mapToItem(app, 0, 0, tip.background.width, tip.background.height)
+        const own = row.mapToItem(app, 0, 0, row.width, row.height)
+        const strip = stage.findChild("strip").mapToItem(app, 0, 0)
+        const place = [frame.top, frame.bottom, own.top, own.bottom, strip.y].join(" ")
+        verify(frame.left >= 0 && frame.right <= 480 && frame.top >= 0, place)
+        verify(frame.bottom <= own.top || frame.top >= own.bottom, place)
+        verify(frame.bottom <= strip.y, place)
+        verify(frame.height > 30, place)
+        verify(tip.contentItem.height >= tip.contentItem.contentHeight, place) // no line is drawn over the frame
+        if (data.length !== 40) compare(tip.contentItem.truncated, data.length === 400)
+        suite.width = 600
+        suite.height = 500
+    }
+    function test_status_tip_stays_over_its_line() {
+        suite.width = stage.width = 480
+        suite.height = stage.height = 360
+        start()
+        app.receive({event: "status", text: "A long message about the index. ".repeat(60), tone: "error"})
+        waitForRendering(app)
+        const strip = stage.findChild("strip")
+        mouseMove(strip)
+        let tip = null
+        tryVerify(() => { tip = findChild(strip, "tip"); return tip?.opened }, 1500)
+        const frame = tip.background.mapToItem(app, 0, 0, tip.background.width, tip.background.height)
+        verify(frame.top >= 0 && frame.bottom <= strip.mapToItem(app, 0, 0).y, frame.top + " " + frame.bottom)
+        suite.width = 600
+        suite.height = 500
     }
     function test_icons() {
         const asked = []

@@ -9,22 +9,34 @@ ListView {
     property var rows: []
     property int selected: -1
     property var iconSource: () => ""
+    property real head: 0 // the height of the window over the list
 
     signal clicked(int index)
 
     function selectable(index) { return !!rows[index] && rows[index].kind !== "message" }
 
     // Replaces all rows, selects the first one that can be selected and goes to the top.
-    // With `stay`, the selection and the position stay where they are if that index can still be selected.
+    // With `stay`, the selection follows its row to the new place and the list scrolls only as far as that needs.
     function fill(next, stay) {
         const top = contentY - originY
+        const kept = stay ? find(next) : -1
+        const inView = selected * theme.row < top + height && (selected + 1) * theme.row > top
         cancelFlick()
         rows = next
-        const stays = !!stay && selectable(selected)
-        if (!stays) selected = next.findIndex(each => each.kind !== "message")
+        selected = kept >= 0 ? kept : next.findIndex(each => each.kind !== "message")
         forceLayout()
         positionViewAtBeginning()
-        if (stays) contentY = originY + Math.max(0, Math.min(top, next.length * theme.row - height))
+        if (kept >= 0) contentY = originY + (inView ? Scroll.reveal : Scroll.limit)(top, height, next.length * theme.row, kept * theme.row, theme.row)
+    }
+
+    // Where the selected row is in `next`, or -1. Rows have no id, and some look the same, as two clipboard entries
+    // with one beginning do. Among those their order decides.
+    function find(next) {
+        if (!selectable(selected)) return -1
+        const wanted = rows[selected]
+        const same = each => each.kind === wanted.kind && each.title === wanted.title && (each.detail ?? "") === (wanted.detail ?? "")
+        const places = next.map((_, index) => index).filter(index => same(next[index]))
+        return places[Math.min(rows.slice(0, selected).filter(same).length, places.length - 1)] ?? -1
     }
 
     function step(down) {
@@ -50,6 +62,7 @@ ListView {
     delegate: ResultRow {
         width: ListView.view.width
         selected: index === list.selected
+        head: list.head
         iconUrl: modelData.kind === "app" && modelData.icon ? list.iconSource(modelData.icon) : ""
         onClicked: if (selectable) list.clicked(index)
     }

@@ -9,6 +9,7 @@ Item {
     property string tone: "info"
     // The text that stays once a passing one is gone. It sets the height, so the list does not jump while typing.
     property string lasting: text
+    property real head: 0 // the height of the window over this line
 
     implicitHeight: Math.max(theme.strip, measure.implicitHeight + theme.unit)
 
@@ -31,6 +32,12 @@ Item {
     HoverHandler { id: hover }
     Loader {
         active: label.truncated && hover.hovered
-        sourceComponent: Tip { parent: strip; text: strip.text }
+        sourceComponent: Tip {
+            parent: strip
+            objectName: "tip"
+            above: strip.head
+            below: 0
+            text: strip.text
+        }
     }
 }

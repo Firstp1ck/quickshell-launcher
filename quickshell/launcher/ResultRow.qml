@@ -12,6 +12,10 @@ Item {
     readonly property bool hovered: selectable && mouse.containsMouse
     readonly property bool cut: title.truncated || detail.truncated
 
+    // The part of the window over the list, and where the row is in the list.
+    property real head: 0
+    readonly property real place: y - (ListView.view?.contentY ?? 0)
+
     signal clicked()
 
     implicitHeight: theme.row
@@ -94,6 +98,8 @@ Item {
         sourceComponent: Tip {
             parent: row
             objectName: "tip"
+            above: row.head + row.place
+            below: (row.ListView.view?.height ?? 0) - row.place - row.height
             text: [title.text, detail.text].filter(Boolean).join("\n")
         }
     }

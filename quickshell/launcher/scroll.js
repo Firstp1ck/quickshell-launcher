@@ -11,3 +11,13 @@ function follow(top, viewHeight, contentHeight, rowTop, rowHeight, down) {
     if (!passed && !outside) return top
     return Math.max(0, Math.min(middle - viewHeight / 2, contentHeight - viewHeight))
 }
+
+// The nearest position to `top` that the content allows.
+function limit(top, viewHeight, contentHeight) {
+    return Math.max(0, Math.min(top, contentHeight - viewHeight))
+}
+
+// The nearest position to `top` that shows the whole row at `rowTop`.
+function reveal(top, viewHeight, contentHeight, rowTop, rowHeight) {
+    return limit(Math.min(rowTop, Math.max(top, rowTop + rowHeight - viewHeight)), viewHeight, contentHeight)
+}
