@@ -34,6 +34,7 @@ from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
 from backend.paths import resolve_paths
+from backend.quick_actions import available_quick_actions
 
 
 RATE_URLS = (
@@ -1097,19 +1098,28 @@ QUICK_ACTION_CATEGORIES = {
 }
 
 
+def offered_quick_actions():
+    """Return QUICK_ACTION_CATEGORIES with only the actions that can run here, and without a category that has none."""
+    available = available_quick_actions()
+    categories = {key: (title, tuple(action for action in actions if action in available))
+                  for key, (title, actions) in QUICK_ACTION_CATEGORIES.items()}
+    return {key: (title, actions) for key, (title, actions) in categories.items() if actions}
+
+
 def quick_action_suggestions(query, cancelled=None, category=None):
+    categories = offered_quick_actions()
     if category is not None:
-        title, actions = QUICK_ACTION_CATEGORIES[category]
+        title, actions = categories.get(category, ("", ()))
         rows = [Suggestion("action", QUICK_ACTIONS[action][0], QUICK_ACTIONS[action][1], action) for action in actions]
         return filter_suggestions(rows, query, cancelled,
                                   [f"{row.title} {row.detail} {row.value} {title}" for row in rows])
     menus = recent_submenus([Suggestion("submenu", title, value=f"quick:{key}")
-                             for key, (title, _) in QUICK_ACTION_CATEGORIES.items()])
+                             for key, (title, _) in categories.items()])
     if not query:
         return menus
     rows = list(menus)
     search_texts = [row.title for row in rows]
-    for title, actions in QUICK_ACTION_CATEGORIES.values():
+    for title, actions in categories.values():
         for action in actions:
             name, detail = QUICK_ACTIONS[action]
             rows.append(Suggestion("action", name, detail, action))
@@ -1365,7 +1375,8 @@ class SearchEngine:
                 return [Suggestion("message", "Complete or correct the conversion", str(error))]
         if mode == "main":
             if not query:
-                return recent_submenus(SUBMENUS) + self.catalog
+                menus = [row for row in SUBMENUS if row.value != "quick-actions" or available_quick_actions()]
+                return recent_submenus(menus) + self.catalog
             return filter_suggestions(self.catalog, text, cancelled)
         if mode == "web":
             return [Suggestion("web", f"Search the web: {text}", value=text)] if text else [

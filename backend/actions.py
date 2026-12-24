@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from backend.engine import QUICK_ACTIONS, stop_process
 from backend.paths import resolve_paths
+from backend.quick_actions import quick_action_command
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -30,22 +31,6 @@ def open_path_command(path):
 
 def open_repository_command(path):
     return ["kitty", "--working-directory", path, "-e", "nvim", "."]
-
-
-def quick_action_command(action):
-    if action not in QUICK_ACTIONS:
-        raise ValueError(f"Unknown quick action: {action}")
-    paths = resolve_paths()
-    if action.startswith("screenshot-"):
-        return [str(paths.screenshot_script), action.removeprefix("screenshot-")]
-    commands = {
-        "color-picker": ["hyprpicker", "--autocopy", "--format", "hex"],
-        "notifications": ["swaync-client", "-t", "-sw"],
-        "waybar": [str(paths.waybar_script)],
-        "mute-output": ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
-        "mute-microphone": ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
-    }
-    return commands.get(action, [str(paths.power_script), action])
 
 
 def start_detached(command, *, cwd=None, env=None):

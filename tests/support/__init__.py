@@ -15,6 +15,8 @@ from xml.sax.saxutils import quoteattr
 
 
 PROJECT = Path(__file__).resolve().parents[2]
+QUICK_ACTION_PROGRAMS = ("hyprpicker", "swaync-client", "wpctl")
+QUICK_ACTION_SCRIPTS = ("hypr/scripts/screenshot.py", "hypr/scripts/toggle_waybar.sh", "waybar/scripts/power_action.sh")
 FAKE_PROGRAM = f"""#!{sys.executable} -B
 import json, os, sys, time
 stdin = sys.stdin.buffer.read()
@@ -122,6 +124,11 @@ class LauncherTestCase(unittest.TestCase):
         os.environ["PATH"] = f"{directory}:{os.environ['PATH']}"
         return directory
 
+    def provide_quick_actions(self):
+        """Make all quick actions available, whatever this computer has."""
+        quick_action_scripts(self.config)
+        return self.fake_programs(*QUICK_ACTION_PROGRAMS)
+
     def use_live_actions(self, *names):
         """Allow the live adapter, with nothing but the named fakes on PATH."""
         os.environ["PATH"] = str(self.fake_programs(*names))
@@ -145,6 +152,11 @@ def write_executable(path, script=FAKE_PROGRAM):
     path.write_text(script)
     path.chmod(0o755)
     return path
+
+
+def quick_action_scripts(config):
+    """Write the scripts that quick actions call below a configuration directory; they do nothing."""
+    return [write_executable(config / name, "#!/bin/sh\n") for name in QUICK_ACTION_SCRIPTS]
 
 
 def write_text(path, text):

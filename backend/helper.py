@@ -23,6 +23,7 @@ from backend.actions import actions_from_environment, leave_caller_session
 from backend.cli import report_import_failures
 from backend.engine import Decision, Suggestion
 from backend.paths import resolve_paths
+from backend.quick_actions import require_quick_action
 from backend.trace import Trace
 
 
@@ -393,6 +394,12 @@ class Helper:
             return True
         decision = engine.decide(suggestion, request["key"], mode)
         if decision.after_close:
+            try:
+                # Before the close: afterwards only a notification could tell that the program was removed.
+                require_quick_action(suggestion.value)
+            except ValueError as error:
+                send_effect(Decision("error", message=str(error)))
+                return True
             # The window may still be there if the event was not written, and also while it is on its way.
             if not send_effect(decision):
                 return False

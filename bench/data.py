@@ -9,7 +9,7 @@ import shutil
 import time
 
 from backend.engine import CURRENCIES
-from tests.support import PROJECT, clipboard_database, desktop_entry, rate_cache, recent_files, write_text
+from tests.support import PROJECT, clipboard_database, desktop_entry, quick_action_scripts, rate_cache, recent_files, write_text
 
 SEED = 20261224
 MENUS = ("files", "web", "conversions", "calculator", "clipboard", "repos", "quick-actions")
@@ -98,6 +98,7 @@ class Home:
         documents = path / "documents"
         files = [write_text(documents / f"{number}-{words(source, 1, 3)}.txt", "") for number in range(sizes.recent)]
         write_text(path / ".config/quickshell-launcher/search-roots", f"{documents}\n")
+        quick_action_scripts(path / ".config")  # Without them the launcher would not offer what the queries look for.
         for directory in (self.cache, self.state):
             directory.mkdir(parents=True)
         os.link(index, self.cache / "files.index")

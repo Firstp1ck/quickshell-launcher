@@ -30,7 +30,7 @@ sys.path.insert(0, str(PROJECT))
 
 from backend.engine import CURRENCIES, repository_path_allowed  # noqa: E402
 from tests.nested import session as nested  # noqa: E402
-from tests.support import clipboard_database, desktop_entry, file_index, rate_cache, write_text  # noqa: E402
+from tests.support import clipboard_database, desktop_entry, file_index, quick_action_scripts, rate_cache, write_text  # noqa: E402
 
 LAUNCHER = PROJECT / "bin/quickshell-launcher"
 CONFIG = PROJECT / "quickshell/launcher/shell.qml"
@@ -75,6 +75,7 @@ def build_home(home):
     documents = home / "documents"
     files = [write_text(documents / name, name) for name in DOCUMENTS]
     write_text(home / ".config/quickshell-launcher/search-roots", f"{documents}\n")
+    quick_action_scripts(home / ".config")
     cache = home / ".cache/quickshell-launcher"
     file_index(cache, files, [documents])
     write_text(cache / "exchange-rates.json", json.dumps(rate_cache(CURRENCIES)))

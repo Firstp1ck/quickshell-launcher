@@ -295,6 +295,7 @@ class QuietTestCase(HelperTestCase):
 
     def setUp(self):
         super().setUp()
+        self.provide_quick_actions()
         self.store_rates()
         self.report = write_text(self.home / "report.txt", "")
         file_index(self.cache, [self.report, self.home / "reports-old"], [self.home])
@@ -757,6 +758,22 @@ class ActivationTests(QuietTestCase):
         self.assertLess(effect, first["ts"])
         self.assertLess(closed, first["ts"])
         self.assertGreaterEqual(second["ts"] - first["ts"], 200_000_000)
+
+    def test_quick_action_whose_program_was_removed_shows_an_error_in_the_open_window(self):
+        script = self.config / "waybar/scripts/power_action.sh"
+        wpctl = self.root / "fake bin/wpctl"
+        os.environ["PATH"] = str(wpctl.parent)  # Without another wpctl behind the one that is removed.
+        helper = self.start()
+        helper.open()
+        for mode, title, path, program in (("quick:session", "Suspend", script, str(script)),
+                                           ("quick:audio", "Mute/unmute speakers", wpctl, "wpctl")):
+            with self.subTest(program):
+                row = index_of(helper.query(mode), title=title)
+                path.unlink()
+                self.assertEqual(helper.activate(row),
+                                 {"effect": "error", "message": f"{program} is missing or not executable"})
+        helper.fence()
+        self.assertEqual(self.intents(), [])
 
     def choose_quick_action(self):
         """Activate one and return the helper, which has written the effect and waits for the window."""

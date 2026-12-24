@@ -22,7 +22,8 @@ from backend import engine
 from backend.actions import RecordingActions, actions_from_environment
 from backend.engine import SearchEngine, Suggestion, carry_out, decide
 from tests.support import (PROJECT, STUBBORN_PROGRAM, LauncherTestCase, clipboard_database, directory_contents,
-                           ecb_source, fake_fzf, file_index, rate_cache, rate_source, recent_files, wait_until, write_text)
+                           ecb_source, fake_fzf, file_index, rate_cache, rate_source, recent_files, wait_until,
+                           write_executable, write_text)
 
 
 MENUS = {"files", "web", "conversions", "calculator", "clipboard", "repos", "quick-actions"}
@@ -32,6 +33,7 @@ POPULAR = ["CHF", "EUR", "USD", "GBP", "JPY", "CAD", "AUD", "CNY", "INR",
 
 # Never reads its input, which is far larger than a pipe holds.
 SLOW_PROGRAM = STUBBORN_PROGRAM.replace("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n", "")
+FZF = shutil.which("fzf") or "fzf"
 LARGE_VALUES = [f"{number} " + "a" * 1000 for number in range(4000)]
 
 
@@ -57,6 +59,7 @@ class MainMenuTests(EngineTestCase):
 
     def setUp(self):
         super().setUp()
+        self.provide_quick_actions()
         self.search = SearchEngine(self.applications)
 
     def test_seven_menus_come_before_the_sorted_applications(self):
@@ -83,6 +86,10 @@ class MainMenuTests(EngineTestCase):
 
 
 class MenuOrderTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        self.provide_quick_actions()
+
     def test_last_used_menu_comes_first_also_for_a_new_engine(self):
         for mode in ("web", "clipboard", "files"):
             engine.record_submenu_use(mode)
@@ -863,6 +870,10 @@ class RepositoryTests(EngineTestCase):
 
 
 class QuickActionTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        self.provide_quick_actions()
+
     def test_empty_menu_shows_only_the_four_categories(self):
         self.assertEqual([(row.kind, row.title) for row in self.rows("quick-actions")],
                          [("submenu", title) for title in ("Screenshots", "Desktop", "Audio", "Session & power")])
@@ -882,6 +893,76 @@ class QuickActionTests(EngineTestCase):
         self.assertIn("reboot", self.values("quick-actions", "restart"))
         self.assertIn("shutdown", self.values("quick-actions", "power"))
         self.assertEqual(self.values("quick:audio", "micro"), ["mute-microphone"])
+
+
+class QuickActionProgramTests(EngineTestCase):
+    """What is offered depends on the programs that are there."""
+    programs = {
+        "hypr/scripts/screenshot.py": {"screenshot-region", "screenshot-window", "screenshot-output"},
+        "hypr/scripts/toggle_waybar.sh": {"waybar"},
+        "waybar/scripts/power_action.sh": {"lock", "suspend", "hibernate", "logout", "reboot", "shutdown"},
+        "hyprpicker": {"color-picker"},
+        "swaync-client": {"notifications"},
+        "wpctl": {"mute-output", "mute-microphone"},
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.directory = self.provide_quick_actions()
+        os.environ["PATH"] = str(self.directory)
+
+    def path(self, program):
+        return (self.config if "/" in program else self.directory) / program
+
+    def offered(self):
+        """Return {category: actions} as the menus show them."""
+        return {row.value: self.values(row.value) for row in self.rows("quick-actions")}
+
+    def check_offered(self, missing):
+        actions = {action for actions in self.offered().values() for action in actions}
+        self.assertEqual(actions, set(engine.QUICK_ACTIONS) - missing)
+
+    def test_everything_is_offered_if_all_programs_are_there(self):
+        self.check_offered(set())
+        self.assertEqual(set(self.offered()), {"quick:screenshots", "quick:desktop", "quick:audio", "quick:session"})
+        self.assertIn("quick-actions", self.values("main"))
+
+    def test_entries_of_one_missing_program_are_not_offered(self):
+        emptied = {"hypr/scripts/screenshot.py": "quick:screenshots", "wpctl": "quick:audio",
+                   "waybar/scripts/power_action.sh": "quick:session"}
+        for program, actions in self.programs.items():
+            with self.subTest(program):
+                script = self.path(program).read_text()
+                self.path(program).unlink()
+                self.check_offered(actions)
+                self.assertEqual({"quick:screenshots", "quick:desktop", "quick:audio", "quick:session"} - set(self.offered()),
+                                 {emptied[program]} if program in emptied else set())
+                self.assertIn("quick-actions", self.values("main"))
+                write_executable(self.path(program), script)
+
+    def test_a_file_that_is_not_executable_does_not_count(self):
+        for program, actions in self.programs.items():
+            with self.subTest(program):
+                self.path(program).chmod(0o644)
+                self.check_offered(actions)
+                self.path(program).chmod(0o755)
+
+    def test_search_leaves_out_what_is_missing(self):
+        os.environ["PATH"] += f":{os.path.dirname(FZF)}"
+        self.path("waybar/scripts/power_action.sh").unlink()
+        for text in ("restart", "power"):
+            self.assertNotIn("quick:session", self.values("quick-actions", text))
+            self.assertEqual(self.programs["waybar/scripts/power_action.sh"] & set(self.values("quick-actions", text)), set())
+        self.assertEqual(self.values("quick:session", "restart"), [])
+        self.path("hypr/scripts/toggle_waybar.sh").unlink()
+        self.assertNotIn("waybar", self.values("quick:desktop", "waybar"))
+
+    def test_no_menu_is_left_if_all_programs_are_missing(self):
+        for program in self.programs:
+            self.path(program).unlink()
+        self.assertEqual(self.offered(), {})
+        self.assertEqual(self.values("quick:audio"), [])
+        self.assertEqual({row.value for row in self.rows("main")}, MENUS - {"quick-actions"})
 
 
 class DecisionTests(EngineTestCase):

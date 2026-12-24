@@ -18,8 +18,8 @@ import unittest
 
 from backend.engine import CURRENCIES, repository_path_allowed
 from tests.nested import session as nested
-from tests.support import (PROJECT, clipboard_database, desktop_entry, file_index, rate_cache, wait_until,
-                           write_executable, write_text)
+from tests.support import (PROJECT, QUICK_ACTION_PROGRAMS, clipboard_database, desktop_entry, file_index,
+                           quick_action_scripts, rate_cache, wait_until, write_executable, write_text)
 from tests.support.helper import HELD_PROGRAM
 
 LAUNCHER = PROJECT / "bin/quickshell-launcher"
@@ -139,6 +139,10 @@ class LiveTestCase(unittest.TestCase):
         self.documents = self.home / "documents"
         files = [write_text(self.documents / name, name) for name in ("report.txt", "holiday.txt", "sub/budget.txt")]
         write_text(self.home / ".config/quickshell-launcher/search-roots", f"{self.documents}\n")
+        # All quick actions are offered, whatever this computer has.
+        quick_action_scripts(self.home / ".config")
+        for name in QUICK_ACTION_PROGRAMS:
+            write_executable(self.home / "bin" / name, "#!/bin/sh\n")
         cache = self.home / ".cache/quickshell-launcher"
         file_index(cache, files, [self.documents])
         write_text(cache / "exchange-rates.json", json.dumps(rate_cache(CURRENCIES)))
