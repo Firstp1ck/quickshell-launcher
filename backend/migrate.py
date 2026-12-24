@@ -1,6 +1,7 @@
 """One-time import of histories and caches from the Wofi launcher."""
 
 from contextlib import contextmanager, suppress
+import ctypes
 from decimal import InvalidOperation
 import errno
 import fcntl
@@ -27,6 +28,8 @@ TEMPORARY_SUFFIX = ".import"
 INDEX_LOCK_TIMEOUT = 2
 IMPORT_LOCK_TIMEOUT = 30
 NO_HARD_LINKS = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS)
+AT_FDCWD = -100  # linux/fcntl.h
+RENAME_NOREPLACE = 1  # linux/fs.h
 FICLONE = 0x40049409  # linux/fs.h; the fcntl module does not name it on every Python version.
 
 
@@ -115,19 +118,29 @@ def fetch(source, destination, check):
     return temporary
 
 
+def rename_without_replacing(source, destination):
+    """Rename atomically; raise FileExistsError when the destination exists, also as a broken link."""
+    try:
+        renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), str(destination)) from None
+    if renameat2(AT_FDCWD, os.fsencode(source), AT_FDCWD, os.fsencode(destination), RENAME_NOREPLACE) != 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number), str(destination))
+
+
 def publish(temporary, destination):
     """Move a finished copy into place, but never over a file that appeared meanwhile."""
     try:
-        os.link(temporary, destination)
+        try:
+            os.link(temporary, destination)
+        except OSError as error:
+            if error.errno not in NO_HARD_LINKS:
+                raise
+            # Not a check and a replace: the writers of the histories do not take the import lock.
+            rename_without_replacing(temporary, destination)
     except FileExistsError:
         raise Skipped(EXISTS) from None
-    except OSError as error:
-        if error.errno not in NO_HARD_LINKS:
-            raise
-        # The import lock keeps other importers out, which leaves only a tiny gap here.
-        if os.path.lexists(destination):
-            raise Skipped(EXISTS) from None
-        os.replace(temporary, destination)
 
 
 def import_file(source, destination, check):
@@ -163,6 +176,8 @@ def roots_in_place(roots, destination):
     """Tell whether equal roots are already there, left from an interrupted run; keep any others."""
     if not os.path.lexists(destination):
         return False
+    if os.path.islink(destination):
+        raise Skipped(EXISTS)  # It may lead to the temporary copy, which is equal but does not stay.
     try:
         existing = open_regular(destination)
         if existing is not None:
@@ -230,7 +245,11 @@ def recorded_results(paths):
     if paths.shared_with_wofi(paths.state):
         return None
     try:
-        files = json.loads(paths.import_marker.read_text())["files"]
+        marker = open_regular(paths.import_marker)
+        if marker is None:
+            return None
+        with marker:
+            files = json.loads(marker.read())["files"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
     if not isinstance(files, dict) or not all(isinstance(result, str) for result in files.values()):
