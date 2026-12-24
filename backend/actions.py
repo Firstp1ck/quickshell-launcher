@@ -78,47 +78,55 @@ def leave_caller_session():
 class LiveActions:
     """Runs the real commands."""
 
+    STARTING = object()  # Stands for a wl-copy whose process is not known yet.
+
     def __init__(self):
-        # Guards the two below; never held while a copy starts or is waited for, or the exit would wait too.
-        self.copy_lock = threading.Lock()
-        self.copy = None  # The wl-copy that has not returned yet.
+        # Guards the two below; never held while a copy starts or runs, or the exit would wait without a limit.
+        self.copy_changed = threading.Condition()
+        self.copy = None  # The wl-copy that has not returned yet, or STARTING.
         self.copies_ended = False
 
     def copy_text(self, text):
-        with self.copy_lock:
+        with self.copy_changed:
             if self.copies_ended:
                 raise ValueError("The launcher is ending")
-        # wl-copy leaves a process behind that serves the clipboard, so it must not hold a pipe.
-        process = subprocess.Popen(["wl-copy", "--type", "text/plain"], stdin=subprocess.PIPE,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        with self.copy_lock:
-            late = self.copies_ended
-            if not late:
-                self.copy = process
-        if late:
-            # Not politely: the helper can exit any moment, and closing the pipe first would copy an empty text.
-            process.kill()
-            stop_process(process)
-            raise ValueError("The launcher is ending")
+            self.copy = self.STARTING
+        process = None
         try:
+            # wl-copy leaves a process behind that serves the clipboard, so it must not hold a pipe.
+            process = subprocess.Popen(["wl-copy", "--type", "text/plain"], stdin=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            with self.copy_changed:
+                late = self.copies_ended
+                if not late:
+                    self.copy = process
+            if late:
+                # Not politely: the helper can exit any moment, and closing the pipe first would copy an empty text.
+                process.kill()
+                raise ValueError("The launcher is ending")
             process.communicate(text.encode(), timeout=COPY_LIMIT)
         finally:
-            stop_process(process)
-            with self.copy_lock:
+            if process:
+                stop_process(process)
+            with self.copy_changed:
                 self.copy = None  # The process object holds the text.
+                self.copy_changed.notify_all()
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, process.args)
 
     def end_copy(self, limit):
         """End a wl-copy that has not returned, within twice the limit, and start no other one.
 
-        One that is just being started is ended by copy_text as soon as it exists.
+        One that is just being started is ended by copy_text as soon as its process is known; this waits for that,
+        up to the limit. A start that stalls for longer cannot be ended from here: if the caller exits then, a
+        wl-copy that exists already stays behind and may copy an empty text.
         The process that a finished wl-copy left behind to serve the clipboard is not touched.
         """
-        with self.copy_lock:
+        with self.copy_changed:
             self.copies_ended = True
+            self.copy_changed.wait_for(lambda: self.copy is not self.STARTING, limit)
             process = self.copy
-        if process is None:
+        if process is None or process is self.STARTING:
             return
         for end in (process.terminate, process.kill):
             end()

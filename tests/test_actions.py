@@ -169,6 +169,48 @@ class LiveActionTests(LauncherTestCase):
         self.assertEqual(created[0].returncode, -9)
         self.assertIsNone(live.copy)
 
+    def test_ending_waits_for_a_start_that_returns_in_time(self):
+        self.use_live_actions("wl-copy")
+        live, created, stalled, gate, errors = LiveActions(), [], threading.Event(), threading.Event(), []
+        self.addCleanup(gate.set)
+        start = subprocess.Popen
+
+        def stall(*arguments, **options):
+            created.append(start(*arguments, **options))
+            stalled.set()
+            gate.wait(5)
+            return created[0]
+
+        def copy():
+            try:
+                live.copy_text("text")
+            except Exception as error:
+                errors.append(str(error))
+        with mock.patch.object(actions.subprocess, "Popen", stall):
+            thread = threading.Thread(target=copy, daemon=True)
+            thread.start()
+            self.assertTrue(stalled.wait(5))
+            release = threading.Timer(0.2, gate.set)
+            release.start()
+            live.end_copy(3)
+            # The helper exits now, without another look at the thread.
+            left = Path(f"/proc/{created[0].pid}").exists()
+            gate.set()
+            thread.join(5)
+        self.assertFalse(left, "the exit went on while wl-copy still ran")
+        self.assertEqual((errors, created[0].returncode), (["The launcher is ending"], -9))
+        self.assertEqual(list(self.capture.iterdir()), [])
+        self.assertIsNone(live.copy)
+
+    def test_a_copy_that_cannot_start_does_not_hold_up_the_end(self):
+        self.use_live_actions()
+        live = LiveActions()
+        with self.assertRaisesRegex(OSError, "wl-copy"):
+            live.copy_text("text")
+        begin = time.monotonic()
+        live.end_copy(3)
+        self.assertLess(time.monotonic() - begin, 1)
+
     def test_copy_that_fails_or_hangs_is_an_error(self):
         self.fake_programs("wl-copy", script="#!/bin/sh\nexit 3\n")
         with self.assertRaises(subprocess.CalledProcessError):
