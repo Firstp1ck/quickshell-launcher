@@ -170,8 +170,11 @@ Rectangle {
         const clicked = activation.clicked
         activation = null
         if (effect.effect === "close") closeRequested()
-        else if (effect.effect === "error") notice = {text: effect.message, tone: "error"}
-        else if (effect.effect === "mode" && current) {
+        else if (effect.effect === "error") {
+            notice = {text: effect.message, tone: "error"}
+            // A path that is gone leaves the list, and another one takes its place.
+            if (clicked) clickGuard.restart()
+        } else if (effect.effect === "mode" && current) {
             stack = stack.concat({mode: mode, text: text, placeholder: placeholder, back: backLabel})
             enter(effect)
             clickGuard.restart()

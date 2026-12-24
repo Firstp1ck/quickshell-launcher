@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -584,7 +585,7 @@ class ActivationTests(QuietTestCase):
         helper.query("files", "report.txt")
         self.report.unlink()
         self.assertEqual(helper.activate(0), {"effect": "error", "message":
-                                              "This path no longer exists; reopen to refresh suggestions"})
+                                              "This path no longer exists and is no longer suggested"})
         helper.query("clipboard")
         clipboard.unlink()
         clipboard_database(clipboard, [])
@@ -811,7 +812,91 @@ class IndexTests(QuietTestCase):
         helper.wait(event="status", text="Invalid search root: /does/not/exist", tone="error")
 
 
+class GonePathTests(QuietTestCase):
+    """A file that was deleted after it was listed. Its index is young, so no opening rebuilds it."""
+
+    ERROR = {"effect": "error", "message": "This path no longer exists and is no longer suggested"}
+
+    def setUp(self):
+        super().setUp()
+        self.other = write_text(self.home / "sub/old-report.txt", "")
+        file_index(self.cache, [self.report, self.other], [self.home])
+
+    def details(self, helper, text="report.txt"):
+        return [row.get("detail") for row in helper.query("files", text)]
+
+    def meet_the_error(self):
+        helper = self.start()
+        helper.open()
+        self.assertEqual(self.details(helper), [str(self.report), str(self.other)])
+        self.report.unlink()
+        self.assertEqual(helper.activate(0), self.ERROR)
+        self.assertEqual(self.intents(), [])
+        return helper
+
+    def test_the_next_opening_does_not_offer_it_again(self):
+        helper = self.meet_the_error()
+        helper.close()
+        helper.open()
+        self.assertEqual(self.details(helper), [str(self.other)])
+        self.assertEqual(helper.activate(0), CLOSE)
+        self.assertEqual(self.intents()[0]["argv"], ["xdg-open", str(self.other)])
+
+    def test_the_same_text_does_not_offer_it_again(self):
+        helper = self.meet_the_error()
+        self.assertEqual(self.details(helper, "report"), [str(self.other)])
+        self.assertEqual(self.details(helper), [str(self.other)])
+
+    def test_the_list_is_asked_again_after_the_error(self):
+        helper = self.meet_the_error()
+        helper.wait(event="changed", modes=["files"])
+        order = [event["event"] for event in helper.events]
+        self.assertLess(order.index("effect"), order.index("changed"))
+
+    def test_other_deleted_paths_go_with_it_and_a_path_that_is_back_returns(self):
+        third = write_text(self.home / "sub/old/report.txt", "")
+        file_index(self.cache, [self.report, self.other, third], [self.home])
+        helper = self.start()
+        helper.open()
+        self.assertEqual(self.details(helper)[0], str(self.report))
+        self.report.unlink()
+        self.other.unlink()
+        self.assertEqual(helper.activate(0), self.ERROR)
+        self.assertEqual(self.details(helper), [str(third)])
+        write_text(self.report, "")
+        self.assertEqual(self.details(helper), [str(self.report), str(third)])
+
+    def test_a_deleted_recent_path_leaves_the_list_as_well(self):
+        write_text(self.state / "path-history.json", json.dumps({str(self.report): 2, str(self.other): 1}))
+        helper = self.start()
+        helper.open()
+        self.assertEqual(self.details(helper, ""), [str(self.report), str(self.other)])
+        self.report.unlink()
+        self.assertEqual(helper.activate(0), self.ERROR)
+        helper.wait(event="changed", modes=["files"])
+        self.assertEqual(self.details(helper, ""), [str(self.other)])
+
+
 class RepositoryTests(QuietTestCase):
+    def test_a_deleted_repository_is_gone_after_the_scan_of_the_next_opening(self):
+        root = self.scan_root()
+        for name in ("one", "two"):
+            (root / name / ".git").mkdir(parents=True)
+        self.store_repositories(root / "one", root / "two")
+        helper = self.start()
+        helper.open()
+        helper.query("repos")
+        helper.wait(event="changed", modes=["repos"])
+        self.assertEqual(len(helper.query("repos")), 2)
+        shutil.rmtree(root / "one")
+        self.assertEqual(helper.activate(0)["effect"], "error")
+        helper.close()
+        helper.open()
+        since = len(helper.events)
+        helper.query("repos")
+        helper.wait(since, event="changed", modes=["repos"])
+        self.assertEqual([row.get("detail") for row in helper.query("repos")], [str(root / "two")])
+
     def test_one_scan_per_session_updates_the_cached_rows(self):
         root = self.scan_root()
         (root / "found/.git").mkdir(parents=True)
