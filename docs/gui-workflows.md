@@ -1,6 +1,8 @@
 # GUI workflows of the launcher
 
-## Workflows found
+What a person does with the launcher, one workflow per line: the steps and the result to expect. Use the list to check the launcher by hand after a change, for example in the nested session that the [development guide](../DEVELOPMENT.md#nested-session) describes.
+
+## Workflows
 
 - Start an application: open the launcher, type a part of its name, press Enter; the application starts and the window closes.
 - Start an application with the pointer: open the launcher, scroll to the application, click it; the application starts and the window closes.
@@ -54,60 +56,7 @@
 - Leave during a build or scan and come back: close the launcher while the file index or the repository list is built, reopen it and search; nothing old runs and the result of the new search opens.
 - Type while the search is slow: the helper does not answer, change the text and press Enter, wait; the old rows do nothing and the row of the new text runs once the search answers.
 
-## Workflows tested
-
-| Workflow | Evaluation |
-| --- | --- |
-| Start an application | PASS |
-| Close without doing anything | PASS |
-| Browse the list | PASS |
-| Find a file | PASS |
-| Reopen a recent file | PASS |
-| Complete a path | PASS |
-| Search the web | PASS |
-| Calculate | PASS |
-| Convert a currency | PASS |
-| Convert a unit | PASS |
-| List every target | PASS |
-| Copy an older clipboard entry | PASS |
-| Open a repository | PASS |
-| Run a quick action | PASS |
-| Search all quick actions | PASS |
-| Go back | PASS |
-| Use the last menu again | PASS |
-| Correct a typing mistake | PASS |
-| Correct an invalid expression | PASS |
-| Recover from a stopped search | PASS |
-| Toggle rapidly | PASS |
-| Move the open launcher to a named monitor | PASS |
-| Carry an amount into a conversion | PASS |
-| Search files without an index | PASS |
-| Press Enter too early | PASS |
-| Handle a file that was deleted after it was listed | FIXED |
-| Convert with cached rates and no network | PASS |
-| Recover from a failed rate download | PASS |
-| Paste a long or multi-line text | PASS |
-| Undo an edit | PASS |
-| Use a small screen | PASS |
-| Keep searching files when the index disappears | FIXED |
-| Open a folder from a completed path | PASS |
-| Recover from a repository that moved | PASS |
-| Recover from an expired clipboard entry | PASS |
-| Use rates that another program replaced | PASS |
-| Type while the search restarts | PASS |
-| Recover after the search stopped three times | PASS |
-| Search files when no index can be built | PASS |
-| Open one of two folders whose names differ only in spaces | FIXED |
-| Copy a clipboard entry that the tracker replaced meanwhile | FIXED |
-| Convert between two cached currencies while a third is missing | FIXED |
-| Open a file that came back | FIXED |
-| Search again after a monitor disappeared | PASS |
-| Search a large rebuilt index | PASS |
-| Follow a query while the index is built | PASS |
-| Leave during a build or scan and come back | PASS |
-| Type while the search is slow | PASS |
-
-## Potential workflows
+## Workflows that need a real desktop or a network
 
 - Fetch a missing rate with a network and see the result appear in place.
 - Close the launcher while a rate download runs, reopen it and convert again.

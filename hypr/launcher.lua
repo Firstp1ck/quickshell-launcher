@@ -1,16 +1,22 @@
 -- Quickshell launcher: key binding, dimming and login start for Hyprland 0.57 (Lua configuration).
 -- docs/integration.md has the lines that load it from hyprland.lua.
 
--- The checkout to run from. Hyprland starts the launcher from here, so it must stay in place.
-local repository = "/mnt/SSD_NVME_4TB/GitHub/quickshell-launcher"
--- A free combination for the trial. Use "SUPER + SPACE" only once the Wofi binding is disabled:
--- Hyprland runs every binding of a combination, so both launchers would open.
-local keys = "SUPER + ALT + SPACE"
--- A configuration replaces the two with a global table it sets before loading this file, so the checkout
--- stays as committed: QUICKSHELL_LAUNCHER = { keys = "SUPER + SPACE" }
+-- A configuration changes the defaults below with a global table it sets before it loads this file:
+-- QUICKSHELL_LAUNCHER = { keys = "SUPER + SPACE" }
 local chosen = rawget(_G, "QUICKSHELL_LAUNCHER") or {}
-repository = chosen.repository or repository
-keys = chosen.keys or keys
+
+-- The checkout to run from is the one this file lies in. Hyprland starts the launcher from there, so it
+-- must stay in place. `repository` in the table names another one.
+local function own_checkout()
+	return debug.getinfo(1, "S").source:match("^@(/.*)/hypr/[^/]+$")
+end
+local repository = chosen.repository or own_checkout()
+if not repository then
+	error("load hypr/launcher.lua by its absolute path, or set QUICKSHELL_LAUNCHER.repository")
+end
+-- A free combination for the trial. Use "SUPER + SPACE" only once no other launcher is bound to it:
+-- Hyprland runs every binding of a combination, so both would open.
+local keys = chosen.keys or "SUPER + ALT + SPACE"
 
 -- One word for the shell, whatever the text holds.
 local function quoted(text)

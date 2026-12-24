@@ -14,8 +14,7 @@ The launcher has two processes. The Quickshell interface draws the window and ha
 | `bench/` | The benchmark harness |
 | `tests/` | Python tests, `tests/qml/` for the interface, `tests/nested/` for a real Hyprland, `tests/support/` for shared helpers |
 | `hypr/launcher.lua` | The optional Hyprland configuration, described in [docs/integration.md](docs/integration.md) |
-| `docs/` | The protocol, the integration guide, the inventory of the Wofi launcher and the catalog of user workflows that the exploratory reviews tested |
-| `plans/` | Plans in work are in `planned/`. A finished plan moves to `archive/`, which Git ignores |
+| `docs/` | The protocol, the integration guide and the list of user workflows to check by hand |
 
 ## Protocol
 
@@ -82,8 +81,8 @@ Point `HOME` and the `XDG_*` directories at a temporary directory as well. The a
 
 ```bash
 ./dev.sh bench --quick
-./dev.sh bench --out before.json
-./dev.sh bench compare before.json after.json
+./dev.sh bench --out /tmp/before.json
+./dev.sh bench compare /tmp/before.json /tmp/after.json
 ```
 
 The harness generates its data with a fixed seed: 760,000 paths, 1,000 clipboard entries, 146 repositories and 176 applications. Your own files are not read, except that the Flatpak applications installed on the computer are listed as well. Actions are recorded and never run. The generated data is removed at the end, also after a failure, and only the JSON file with the results stays. Without `--out` that file goes to the temporary directory.
