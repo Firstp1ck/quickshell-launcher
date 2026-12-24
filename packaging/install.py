@@ -41,7 +41,7 @@ class InstallError(RuntimeError):
 
 def data_folder():
     value = Path(os.environ.get("XDG_DATA_HOME", ""))
-    return ((value if value.is_absolute() else Path.home() / ".local/share") / "quickshell-launcher").resolve()
+    return (value if value.is_absolute() else Path.home() / ".local/share") / "quickshell-launcher"
 
 
 def command_path():
@@ -50,11 +50,6 @@ def command_path():
 
 def exists(path):
     return path.exists() or path.is_symlink()
-
-
-def owned_link(path):
-    """Tell whether this is our symlink, also when the copy it leads to is gone."""
-    return path.is_symlink() and re.fullmatch(r"app-\w+", os.readlink(path)) is not None
 
 
 def regular_file(path):
@@ -73,6 +68,14 @@ def owned_command():
 def owned_folder(path):
     marker = path / FOLDER_MARKER
     return not path.is_symlink() and regular_file(marker) and marker.read_bytes() == MARKER.encode()
+
+
+def owned_link(path):
+    """Tell whether this is our symlink, also when the copy it leads to is gone."""
+    if not path.is_symlink() or not re.fullmatch(r"app-[a-z0-9_]{8}", os.readlink(path)):
+        return False
+    copy = path.with_name(os.readlink(path))
+    return owned_folder(copy) or not exists(copy)
 
 
 def lock_within(descriptor, deadline, path, advice=""):
@@ -95,13 +98,28 @@ def is_open_at(descriptor, path):
         return False
 
 
+def remove_if_empty(path):
+    try:
+        path.rmdir()
+    except OSError:
+        pass  # The installation is in there, or something that is not ours.
+
+
 @contextmanager
 def only_one(root):
-    """Keep other installations and removals out. The directory itself is locked, so no lock file is needed."""
+    """Keep other installations and removals out. The directory itself is locked, so no lock file is needed.
+
+    It is removed again when it was made here and stays empty.
+    """
+    made = False
     deadline = time.monotonic() + LOCK_SECONDS
     advice = ". Set XDG_DATA_HOME to a directory on a local disk"  # NFS may refuse to lock a directory.
     while time.monotonic() < deadline:
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            root.mkdir(mode=0o700, parents=True)
+            made = True
+        except FileExistsError:
+            pass
         try:
             descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         except FileNotFoundError:
@@ -113,10 +131,8 @@ def only_one(root):
             try:
                 yield
             finally:
-                try:
-                    root.rmdir()
-                except OSError:
-                    pass  # The installation is in there, or something that is not ours.
+                if made:
+                    remove_if_empty(root)
             return
         finally:
             os.close(descriptor)
@@ -323,7 +339,7 @@ def activate(root, copy):
 
 def install(bundle):
     """Install or update. Tell whether a running launcher was replaced and started again."""
-    root = data_folder()
+    root = data_folder().resolve()
     refuse_foreign_files(root)
     if (root / "app").resolve() == bundle:
         write_command(root)
@@ -349,7 +365,7 @@ def install(bundle):
 
 
 def uninstall():
-    root = data_folder()
+    root = data_folder().resolve()
     refuse_foreign_files(root)
     if not exists(root / "app") and not exists(command_path()) and not copies(root):
         raise InstallError(f"There is no installation in {root}.")
@@ -366,6 +382,9 @@ def uninstall():
         copy.rename(gone)
         end_launchers(of_copy(used))  # A key press can have started one a moment ago.
         remove_folder(gone)
+    # Where a symlink leads, the directory was there before the launcher.
+    if not data_folder().is_symlink():
+        remove_if_empty(root)
 
 
 def check():

@@ -616,6 +616,33 @@ except install.InstallError as error:
                 self.assertEqual(path.read_text(), "of somebody else")
                 path.unlink()
 
+    def test_a_data_directory_behind_a_symlink_stays(self):
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        self.data.parent.mkdir(parents=True)
+        self.data.symlink_to(elsewhere)
+        self.assertIn("no installation", self.refuse("--uninstall"))
+        self.assertTrue(elsewhere.is_dir())
+        self.install_first()
+        self.succeed("--uninstall", program=self.command)
+        self.assertTrue(self.data.is_symlink())
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_an_empty_directory_that_was_there_stays(self):
+        self.data.mkdir(parents=True)
+        self.refuse("--uninstall")
+        self.assertTrue(self.data.exists())
+
+    def test_a_symlink_to_a_directory_of_others_is_not_ours(self):
+        for name in ("app-development", "app-abcdefgh"):
+            with self.subTest(name):
+                write_text(self.data / name / "file", "of somebody else")
+                (self.data / "app").symlink_to(name)
+                for option in ("--install", "--uninstall"):
+                    self.assertIn("belongs to something else", self.refuse(option))
+                self.assertEqual(os.readlink(self.data / "app"), name)
+                (self.data / "app").unlink()
+
     def test_symlinks_of_others_are_not_touched(self):
         target = self.root / "elsewhere"
         write_text(target, "#!/bin/sh\n" + MARKER)

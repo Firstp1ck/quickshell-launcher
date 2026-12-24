@@ -35,6 +35,8 @@ with open(root / "calls", "a") as log:
 instance = root / "instance"
 if "ipc" in arguments:
     if (root / "hang").exists():
+        if (root / "deaf").exists():
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         time.sleep(30)
     called = arguments[arguments.index("call") + 1:]
     if "--" in called:
@@ -261,6 +263,33 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(self.run_launcher("status"), (0, "running\n", ""))
         self.assertEqual(self.run_launcher("stop"), (0, "", ""))
         self.assertIsNone(self.instance())
+
+    def test_a_call_that_ignores_the_end_signal_does_not_keep_the_lock(self):
+        for name in ("hang", "deaf"):
+            (self.fake / name).touch()
+        begin = time.monotonic()
+        status, _, errors = self.run_launcher("start")
+        self.assertEqual(status, 1)
+        self.assertIn("does not answer", errors)
+        self.assertLess(time.monotonic() - begin, 8)
+        for name in ("hang", "deaf"):
+            (self.fake / name).unlink()
+        begin = time.monotonic()
+        self.assertEqual(self.run_launcher("start")[0], 0)
+        self.assertLess(time.monotonic() - begin, 3)
+
+    def test_the_lock_never_empties_a_file(self):
+        lock, other = self.root / "runtime/quickshell-launcher.lock", self.root / "other"
+        for path in (lock, other):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("text")
+        self.run_launcher("start")
+        self.assertEqual(lock.read_text(), "text")
+        lock.unlink()
+        lock.symlink_to(other)
+        status, _, errors = self.run_launcher("stop")
+        self.assertEqual((status, other.read_text()), (1, "text"))
+        self.assertIn("belongs to something else", errors)
 
     def test_start_waits_for_the_helper(self):
         (self.fake / "helpless").touch()
