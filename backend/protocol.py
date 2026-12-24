@@ -9,6 +9,7 @@ ROW_KINDS = {"submenu", "source", "refresh", "complete", "copy", "clipboard", "a
              "repo", "action", "message"}
 TONES = {"info", "warning", "error"}
 KEYS = {"enter", "tab"}
+TRACE_POINTS = {"shown", "visible", "rows", "painted", "hidden"}
 
 # Field name to its type, or to the set of allowed strings.
 REQUESTS = {
@@ -16,6 +17,7 @@ REQUESTS = {
     "query": {"session": int, "gen": int, "mode": str, "text": str},
     "activate": {"session": int, "gen": int, "row": int, "key": KEYS},
     "close": {"session": int},
+    "trace": {"point": TRACE_POINTS, "session": int, "gen": int},
 }
 EFFECTS = {
     "mode": {"mode": str, "text": str, "placeholder": str, "back": str},

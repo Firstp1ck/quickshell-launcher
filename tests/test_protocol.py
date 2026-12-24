@@ -12,6 +12,7 @@ REQUESTS = {
     "query": {"op": "query", "session": 1, "gen": 1, "mode": "files", "text": ""},
     "activate": {"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "tab"},
     "close": {"op": "close", "session": 1},
+    "trace": {"op": "trace", "point": "painted", "session": 1, "gen": 0},
 }
 EVENTS = {
     "ready": {"event": "ready", "protocol": 1},
@@ -72,6 +73,8 @@ class ValidationTests(ProtocolTestCase):
 
     def test_values_outside_the_allowed_ones(self):
         self.assert_rejected(protocol.validate_request, {**REQUESTS["activate"], "key": "space"}, "enter, tab")
+        self.assert_rejected(protocol.validate_request, {**REQUESTS["trace"], "point": "started"},
+                             "hidden, painted, rows, shown, visible")
         self.assert_rejected(protocol.validate_request, {"op": "frobnicate"}, "^Unknown request: frobnicate$")
         self.assert_rejected(protocol.validate_event, {"event": "rows2"}, "^Unknown event: rows2$")
         self.assert_rejected(protocol.validate_event, {**EVENTS["effect none"], "effect": "explode"}, "effect must be")

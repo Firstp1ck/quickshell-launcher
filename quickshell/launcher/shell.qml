@@ -46,6 +46,7 @@ PanelWindow {
         id: app
         anchors.fill: parent
         helperRunning: false // until it says `ready`
+        tracing: !!Quickshell.env("LAUNCHER_TRACE")
         iconSource: icon => icon.startsWith("/") ? "file://" + icon.split("/").map(encodeURIComponent).join("/")
             : Quickshell.iconPath(icon, true)
         onSend: message => helper.write(JSON.stringify(message) + "\n")

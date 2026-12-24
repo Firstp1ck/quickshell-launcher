@@ -192,14 +192,16 @@ class Helper:
 
     # Requests
 
-    def handle(self, line):
+    def handle(self, line, received):
         try:
             request = protocol.decode_request(line)
         except protocol.ProtocolError as error:
-            self.trace.invalid_request()
+            self.trace.invalid_request(received)
             self.stream.send("error", message=str(error))
             return
-        self.trace.request(request)
+        self.trace.request(request, received)
+        if request["op"] == "trace":
+            return
         operation = {"open": self.open, "query": self.query, "activate": self.activate, "close": self.close}
         operation[request["op"]](request)
 
@@ -402,11 +404,14 @@ class Helper:
 
 
 def read_requests(requests, lines, ended):
-    """Pass on the received lines, and report the end of input before the last ones are handled."""
+    """Pass on (line, time of receipt), and report the end of input before the last ones are handled.
+
+    The time is taken here because the dispatching thread can be waiting for the lock.
+    """
     try:
         with open(requests, "rb") as stream:
             for line in protocol.request_lines(stream):
-                lines.put(line)
+                lines.put((line, time.monotonic_ns()))
     finally:
         ended.put(INPUT_ENDED)
         lines.put(None)
@@ -419,8 +424,8 @@ def serve(helper, requests, ended):
         helper.start()
         lines = SimpleQueue()
         threading.Thread(target=read_requests, args=(requests, lines, ended), name="input", daemon=True).start()
-        while (line := lines.get()) is not None:
-            helper.handle(line)
+        while (received := lines.get()) is not None:
+            helper.handle(*received)
         status = 0
     finally:
         ended.put(status)
