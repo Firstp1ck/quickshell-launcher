@@ -126,6 +126,8 @@ Sent once after start, before anything else.
 
 The complete result of one query, in display order. An empty result is sent as one `message` row, never as an empty list. QML selects the first row that is not a `message` row, which need not be the first row, and nothing if there is none.
 
+The row "Building file suggestions…" is sent only while a build of the file index is pending or running. If the index is missing or was built for other search roots and no build runs, a file query starts one: at most one per opening on top of the opening's own check, and none after a build that failed during it. After that the row is "File suggestions unavailable", with "Reopen to try again" and the reason in its detail, until the index is usable again or the launcher is reopened.
+
 | Field | Meaning |
 | --- | --- |
 | `kind` | `submenu`, `source`, `refresh`, `complete`, `copy`, `clipboard`, `app`, `path`, `web`, `repo`, `action` or `message`. Only `message` rows cannot be selected. |
@@ -187,7 +189,7 @@ Background data changed. QML repeats its current query if its mode is listed, or
 
 | Data | `modes` |
 | --- | --- |
-| File index built | `["files"]` |
+| File index built, or a build ended that a file query was told to wait for, also if it failed | `["files"]` |
 | Rates downloaded, or the download failed | `["conversions", "convert:", "calculator"]` |
 | Repository scan ended | `["repos"]` |
 | Desktop entries changed | `["main"]` |
