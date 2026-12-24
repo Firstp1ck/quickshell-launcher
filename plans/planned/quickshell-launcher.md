@@ -198,7 +198,7 @@ Order: 0, 1a and 2 in parallel → 1b → 3 → 4.
 
 Progress: wave 0 merged into `feat/launcher` at `fe9003b` (2026-12-24). Waves 1a and 2 started before the edge-case search ended; its accepted findings were sent to both workers as a follow-up. Wave 2 merged at `ef35d54` (`qmllint` clean, 122 offscreen tests, re-run by the orchestrator). Wave 1a merged at `bb8b559` (130 tests, re-run by the orchestrator; the worker also compared the old and the new engine on 1,020 queries across all modes without a difference).
 
-Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps its display `1.00000000000`; the calculator rejects numbers of 1e100 or more only when typed, not as results (E15 named this limit imprecisely). The interface sends main-menu queries without the 100 ms pause; the measured phase treats that as part of its baseline. Wave 1b merged at `5384976` (53 tests, re-run by the orchestrator; every protocol example and fixture step validates). Wave 3 and the fixes of the first backend review started from there.
+Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps its display `1.00000000000`; the calculator rejects numbers of 1e100 or more only when typed, not as results (E15 named this limit imprecisely). The interface sends main-menu queries without the 100 ms pause; the measured phase treats that as part of its baseline. Wave 1b merged at `5384976` (53 tests, re-run by the orchestrator; every protocol example and fixture step validates). Wave 3 and the fixes of the first backend review started from there; the fixes of the helper review started from `2bfc4ef`.
 
 ## Review and later phases
 
@@ -250,6 +250,23 @@ Advisory. Eleven findings, six weaknesses of the old engine and six performance 
 | – | A rate value of `true` is accepted as a number. | Rejected: the source is the ECB feed or the user's own cache; no path produces a boolean, and the effect is a wrong number on a file the user edited by hand. |
 
 The finding on the rate cache time repeats R3. Left as they are, because the current launcher behaves the same and no requirement covers them: a history entry with a future time is never evicted; a tab in a name hides the entry from `fzf`; `convert:` with an unknown code raises inside the engine (the helper shows "Search unavailable"; the interface never sends such a mode); `Terminal=true` with an empty `Exec`. The performance opportunities (clipboard cache, unit conversion without a process, early stop for recent paths, repeated freshness checks, application listing only on change, `fzf` start cost) wait for the measured phase.
+
+### Helper (wave 1b), round 1: GPT Astra, high, on `da3480e`
+
+Verdict: acceptable after fixes, confidence 94/100. The reviewer could not run the tests (the shared build budget was held by the live tests of wave 3), so its findings rest on reading the code; the orchestrator checked each against the code before deciding. Fixes go to a second Opus fix worker, on files no other worker touches.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| H1 | A rate download started by an earlier opening can replace newer rates that a later opening read from disk. | Accepted: after a job the engine never holds rates older than the cache file. |
+| H2 | When the interface stops reading events but keeps the pipe open, the end of input is never seen and the helper does not exit. | Accepted: reading the input no longer depends on writing events. |
+| H3 | A last request without its newline is carried out at the end of input. | Accepted: it is dropped. |
+| H4 | The cancellation test passes when the engine never receives the cancellation (the search's own three-second limit ends the child). | Accepted: measured from the cancel, limit well below three seconds. |
+| H5 | The action test would not notice Tab carrying out the action. | Accepted: the count is taken before Tab. |
+| H6 | One protocol test builds an engine outside the isolated test environment and so reads the real home's caches and history. | Accepted: it runs under the shared isolated test case. It only read; nothing was written. |
+| H7 | Three asynchronous tests check before the work they wait for has provably ended; one read has no time limit. | Accepted. |
+| H8 | Unknown fields of a request are copied into the timing trace. | Accepted: a trace line is built from the fields the protocol defines; unknown modes are written as a fixed word. |
+| H9 | Rows count as delivered when writing them failed. | Accepted: rows become activatable only when written. |
+| H10 | A request line and the queue of pending queries have no size limit. | Line limit accepted (1 MiB). Queue limits rejected: a cancelled query returns at once, the only sender is the launcher's own window at typing speed, and a search ends after three seconds. |
 
 Open points from wave 1b, not changed: message rows for input errors carry no warning tone (the engine has none; the fixtures showed one); a file whose name is not valid UTF-8 can be found by typing but not opened, as in the current launcher, because `fzf` replaces the invalid bytes.
 
