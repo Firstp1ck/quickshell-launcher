@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -17,6 +18,8 @@ from xml.sax.saxutils import quoteattr
 PROJECT = Path(__file__).resolve().parents[2]
 QUICK_ACTION_PROGRAMS = ("hyprpicker", "swaync-client", "wpctl")
 QUICK_ACTION_SCRIPTS = ("hypr/scripts/screenshot.py", "hypr/scripts/toggle_waybar.sh", "waybar/scripts/power_action.sh")
+# At run time only the calculator and the unit conversions need it.
+needs_qalc = unittest.skipUnless(shutil.which("qalc"), "qalc is not installed")
 FAKE_PROGRAM = f"""#!{sys.executable} -B
 import json, os, sys, time
 stdin = sys.stdin.buffer.read()
@@ -128,6 +131,11 @@ class LauncherTestCase(unittest.TestCase):
         """Make all quick actions available, whatever this computer has."""
         quick_action_scripts(self.config)
         return self.fake_programs(*QUICK_ACTION_PROGRAMS)
+
+    def provide_qalc(self):
+        """Let 6*10 be calculated for tests that are about something else, also without the real qalc."""
+        if not shutil.which("qalc"):
+            self.fake_programs("qalc", script="#!/bin/sh\necho '6 × 10 = 60'\n")
 
     def use_live_actions(self, *names):
         """Allow the live adapter, with nothing but the named fakes on PATH."""

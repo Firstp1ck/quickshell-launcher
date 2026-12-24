@@ -16,7 +16,7 @@ import tempfile
 import time
 import unittest
 
-from backend.engine import CURRENCIES, repository_path_allowed
+from backend.engine import CURRENCIES, find_fd, repository_path_allowed
 from tests.nested import session as nested
 from tests.support import (PROJECT, QUICK_ACTION_PROGRAMS, clipboard_database, desktop_entry, file_index,
                            quick_action_scripts, rate_cache, wait_until, write_executable, write_text)
@@ -26,7 +26,8 @@ LAUNCHER = PROJECT / "bin/quickshell-launcher"
 CONFIG = PROJECT / "quickshell/launcher/shell.qml"
 FIXTURES = Path(__file__).with_name("fixtures")
 SMOKE = Path(__file__).with_name("smoke.qml")
-MISSING = nested.missing_tools() + [tool for tool in ("fd", "fzf") if shutil.which(tool) is None]
+MISSING = nested.missing_tools() + [tool for tool, path in (("fd", find_fd()), ("fzf", shutil.which("fzf")))
+                                     if path is None]
 
 NAMESPACE = "quickshell-launcher"
 OUTPUT = "WAYLAND-1"
@@ -803,8 +804,9 @@ class HelperLossTest(LiveTestCase):
         # Everything the launcher needs, except for python3.
         tools = self.home / "tools"
         tools.mkdir()
-        for name in ("bash", "readlink", "dirname", "timeout", "flock", "sleep", "qs", "fd", "fzf", "true"):
+        for name in ("bash", "readlink", "dirname", "timeout", "flock", "sleep", "qs", "fzf", "true"):
             (tools / name).symlink_to(shutil.which(name))
+        (tools / "fd").symlink_to(find_fd())
         self.environment["PATH"] = str(tools)
         self.launcher("open")
         self.wait(self.layers, "no window appeared")

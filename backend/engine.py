@@ -527,6 +527,11 @@ def _idle_priority_prefix():
     return prefix
 
 
+def find_fd():
+    """Return the path of fd, which Debian and Ubuntu install as fdfind, or None."""
+    return shutil.which("fd") or shutil.which("fdfind")
+
+
 def open_lock(path):
     resolve_paths().require_own_directory(path.parent)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -546,7 +551,7 @@ def refresh_file_index(cancelled=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
-        fd = shutil.which("fd") or shutil.which("fdfind")
+        fd = find_fd()
         if not fd:
             raise ValueError("File indexing requires fd or fdfind")
         roots = search_roots()
@@ -1022,7 +1027,7 @@ def cached_repositories():
 
 def discover_repositories(cancelled, root=None):
     """Match the existing repo picker's roots/depth and include Git worktrees."""
-    executable = shutil.which("fd") or shutil.which("fdfind")
+    executable = find_fd()
     if not executable:
         raise ValueError("Repository search requires fd")
     root = root or data_sources().repo_root

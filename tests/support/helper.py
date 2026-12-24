@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from backend import protocol
+from backend import engine, protocol
 from tests.support import PROJECT, LauncherTestCase, wait_until
 
 
@@ -27,7 +27,7 @@ with open(f'{{capture}}/{{name}}.log', 'a') as log:
 deadline = time.monotonic() + 30
 while os.path.exists(f'{{capture}}/hold-{{kind}}') and time.monotonic() < deadline:
     time.sleep(0.01)
-real = {json.dumps({name: shutil.which(name) for name in ("fzf", "fd")})}[name]
+real = {json.dumps({"fzf": shutil.which("fzf"), "fd": engine.find_fd()})}[name]
 os.execv(real, [real, *arguments])
 """
 

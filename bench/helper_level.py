@@ -2,9 +2,11 @@
 
 from collections import defaultdict
 import os
+import shutil
 import time
 from unittest import mock
 
+from backend.engine import find_fd
 from bench.idle import wait_idle
 from bench.trace import TraceReader, milliseconds
 from tests.support.helper import HelperProcess
@@ -27,8 +29,12 @@ QUERIES = (
     ("repos", "server"),
     ("quick-actions", "screenshot"),
 )
-TOOLS = ("fd", "fzf", "qalc")
 SCAN_LIMIT = 15
+
+
+def missing_tools():
+    missing = [tool for tool in ("fzf", "qalc") if shutil.which(tool) is None]
+    return missing if find_fd() else ["fd", *missing]
 
 
 def isolated(home):

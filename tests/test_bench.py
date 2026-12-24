@@ -10,16 +10,17 @@ import threading
 import time
 from unittest import mock
 
+from backend.engine import find_fd
 from bench import helper_level, stats, window_level
 from bench.data import MENUS, Data, Sizes, generated_paths
 from bench.idle import wait_idle
 from bench.trace import TraceReader
-from tests.support import PROJECT, LauncherTestCase, write_executable
+from tests.support import PROJECT, LauncherTestCase, needs_qalc, write_executable
 
 # Longer than all the queries of an iteration that does not wait for the scan.
 SLOW_SCAN = f"""#!/bin/sh
 sleep 0.5
-exec {shutil.which("fd")} "$@"
+exec {find_fd()} "$@"
 """
 
 
@@ -130,6 +131,7 @@ sys.stdin.read()
 
 
 class HelperLevelTests(LauncherTestCase):
+    @needs_qalc
     def test_measures_every_query_on_small_data(self):
         repositories = tempfile.TemporaryDirectory(prefix=".bench-repositories-", dir=PROJECT)
         self.addCleanup(repositories.cleanup)

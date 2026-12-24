@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import shutil
 import signal
 import subprocess
 import sys
@@ -86,7 +85,7 @@ def measure(mode):
 
 
 def run(options):
-    if missing := [tool for tool in helper_level.TOOLS if shutil.which(tool) is None]:
+    if missing := helper_level.missing_tools():
         print(f"skipped: missing {', '.join(missing)}")
         return SKIPPED
     mode = "quick" if options.quick else "full"

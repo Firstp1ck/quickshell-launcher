@@ -14,8 +14,8 @@ import termios
 import time
 
 from backend import engine, protocol
-from tests.support import (PROJECT, STUBBORN_PROGRAM, clipboard_database, desktop_entry, file_index, rate_cache,
-                           rate_source, read_line, wait_until, write_executable, write_text)
+from tests.support import (PROJECT, STUBBORN_PROGRAM, clipboard_database, desktop_entry, file_index, needs_qalc,
+                           rate_cache, rate_source, read_line, wait_until, write_executable, write_text)
 from tests.support.helper import HelperProcess, HelperTestCase, is_running
 
 
@@ -296,6 +296,7 @@ class QuietTestCase(HelperTestCase):
     def setUp(self):
         super().setUp()
         self.provide_quick_actions()
+        self.provide_qalc()
         self.store_rates()
         self.report = write_text(self.home / "report.txt", "")
         file_index(self.cache, [self.report, self.home / "reports-old"], [self.home])
@@ -447,9 +448,14 @@ class QueryTests(QuietTestCase):
                          {"kind": "action", "title": "Suspend", "detail": "Put the system to sleep"})
         self.assertEqual(titles(helper.query("quick:audio")), ["Mute/unmute speakers", "Mute/unmute microphone"])
         self.assertEqual(titles(helper.query("conversions"))[:3], ["Currency", "Weight", "Length"])
-        self.assertEqual(helper.query("convert:length", "1 km to m")[0]["title"], "m — Metre: 1000 m")
         # 10 / 0.95, the rate of the support data.
         self.assertEqual(helper.query("conversions", "10 CHF to EUR")[0]["title"], "EUR — Euro: 10.53 EUR")
+
+    @needs_qalc
+    def test_unit_conversion(self):
+        helper = self.start()
+        helper.open()
+        self.assertEqual(helper.query("convert:length", "1 km to m")[0]["title"], "m — Metre: 1000 m")
 
     def test_no_match_is_one_message_row(self):
         helper = self.start()

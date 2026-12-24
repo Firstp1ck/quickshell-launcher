@@ -42,17 +42,24 @@ misuse() {
     exit 2
 }
 
+# skip <missing tool…>
+skip() {
+    local tools
+    printf -v tools '%s, ' "$@"
+    printf 'skipped: missing %s\n' "${tools%, }"
+    exit "$SKIPPED"
+}
+
 # The programs of Qt 6; those on PATH can be the ones of Qt 5.
 qt_tool() {
-    PATH=$qt:$PATH command -v "$1" || {
-        printf 'missing tool: %s of Qt 6\n' "$1" >&2
-        return 1
-    }
+    PATH=$qt:$PATH command -v "$1"
 }
 
 lint() {
-    local qmllint cache status=0
-    qmllint=$(qt_tool qmllint)
+    local qmllint cache status=0 missing=()
+    qmllint=$(qt_tool qmllint) || missing+=("qmllint of Qt 6")
+    command -v shellcheck >/dev/null || missing+=(shellcheck)
+    ((${#missing[@]} == 0)) || skip "${missing[@]}"
     "$qmllint" quickshell/launcher/*.qml
     shellcheck dev.sh bin/quickshell-launcher
     cache=$(mktemp -d)
@@ -72,7 +79,7 @@ python_tests() {
 
 qml_tests() {
     local runner
-    runner=$(qt_tool qmltestrunner)
+    runner=$(qt_tool qmltestrunner) || skip "qmltestrunner of Qt 6"
     QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$runner" -input tests/qml
 }
 
@@ -81,8 +88,7 @@ nested_tests() {
     local missing
     missing=$(python3 -B -c "from tests.nested import session, test_live; print(', '.join($2))")
     if [[ -n $missing ]]; then
-        printf 'skipped: missing %s\n' "$missing"
-        return "$SKIPPED"
+        skip "$missing"
     fi
     python3 -B -m unittest "$1" -v
 }
@@ -126,6 +132,7 @@ case $command in
         ;;
     render)
         (($# == 2)) || misuse "render takes one folder"
+        qt_tool qmltestrunner >/dev/null || skip "qmltestrunner of Qt 6"
         exec python3 -B "$root/tests/render_views.py" "$2"
         ;;
     check)

@@ -22,8 +22,8 @@ from backend import engine
 from backend.actions import RecordingActions, actions_from_environment
 from backend.engine import SearchEngine, Suggestion, carry_out, decide
 from tests.support import (PROJECT, STUBBORN_PROGRAM, LauncherTestCase, clipboard_database, directory_contents,
-                           ecb_source, fake_fzf, file_index, rate_cache, rate_source, recent_files, wait_until,
-                           write_executable, write_text)
+                           ecb_source, fake_fzf, file_index, needs_qalc, rate_cache, rate_source, recent_files,
+                           wait_until, write_executable, write_text)
 
 
 MENUS = {"files", "web", "conversions", "calculator", "clipboard", "repos", "quick-actions"}
@@ -416,6 +416,7 @@ class WebTests(EngineTestCase):
 
 
 class CalculatorTests(EngineTestCase):
+    @needs_qalc
     def test_results(self):
         for expression, value in (("6*10", "60"), ("2^10", "1024"), ("sqrt(81)", "9"),
                                   ("(6+4)/2", "5"), ("=6*10", "60"), (" = 6*10 ", "60"), ("50%", "0.5"),
@@ -425,11 +426,13 @@ class CalculatorTests(EngineTestCase):
                 self.assertEqual((row.kind, row.title, row.value, row.completion),
                                  ("copy", f"= {value}", value, expression.strip()))
 
+    @needs_qalc
     def test_sine_is_one_with_the_precision_qalc_prints(self):
         # qalc marks the approximate result with trailing zeros, as in the Wofi launcher.
         row = self.only("calculator", "sin(pi/2)")
         self.assertEqual((row.kind, row.value), ("copy", "1.00000000000"))
 
+    @needs_qalc
     def test_all_math_functions_work_without_units(self):
         for expression, expected in (("cbrt(27)", "3"), ("abs(-7)", "7"), ("cos(pi)", "−1.00000000000"),
                                      ("ln(e)", "1"), ("log10(1000)", "3"), ("floor(3.7)", "3"),
@@ -445,10 +448,13 @@ class CalculatorTests(EngineTestCase):
                 row = self.only("calculator", expression)
                 self.assertEqual((row.kind, row.title, row.value), ("message", "Complete or correct the expression", ""))
 
-    def test_length_limit_is_256_characters(self):
+    def test_more_than_256_characters_are_refused(self):
         self.assertEqual(self.only("calculator", "1" + " " * 254 + "+1").kind, "message")
-        self.assertEqual(self.only("calculator", "1" + " " * 253 + "+1").value, "2")
         self.assertEqual(self.only("calculator", "1" + " " * 254 + "+1").detail, "Calculation is too long")
+
+    @needs_qalc
+    def test_256_characters_are_calculated(self):
+        self.assertEqual(self.only("calculator", "1" + " " * 253 + "+1").value, "2")
 
     def test_empty_input_shows_a_hint(self):
         self.assertEqual(self.only("calculator", "").title, "Type an expression")
@@ -495,6 +501,9 @@ class ConversionTests(EngineTestCase):
             rows = self.rows(mode, "10 CHF")
             self.assertEqual(len(rows), 153)
             self.assertEqual({row.kind for row in rows}, {"copy"})
+
+    @needs_qalc
+    def test_amount_and_unit_list_every_target(self):
         self.assertEqual([row.value for row in self.rows("conversions", "10 kg")][:2], ["10000 g", "10000000 mg"])
         self.assertEqual(len(self.rows("conversions", "10 kg")), 8)
 
@@ -517,6 +526,7 @@ class ConversionTests(EngineTestCase):
         self.assertEqual(self.only("conversions", "10 CHF to USD").value, "11.58 USD")
         self.assertEqual(self.only("convert:currency", "10 CHF to CHF").value, "10.00 CHF")
 
+    @needs_qalc
     def test_unit_values_carry_their_unit(self):
         for text, value in (("10 km to m", "10000 m"), ("32 degF to degC", "0 °C"), ("1 GiB to MiB", "1024 MiB"),
                             ("2 h to min", "120 min"), ("1 ft to in", "12 in")):
@@ -524,16 +534,21 @@ class ConversionTests(EngineTestCase):
                 self.assertEqual(self.only("conversions", text).value, value)
         self.assertRegex(self.only("conversions", "10 kg to lb").value, r"^22\.0462\d* lb$")
 
-    def test_target_filter_and_unit_spelling(self):
+    def test_target_filter(self):
         self.assertEqual([row.title.split(":")[0] for row in self.rows("convert:currency", "1 CHF to jpy")], ["JPY — Japanese yen"])
+
+    @needs_qalc
+    def test_unit_spelling(self):
         self.assertEqual(self.only("convert:length", "1 km -> m").value, "1000 m")
 
+    @needs_qalc
     def test_free_unit_pair_and_equivalent_separators(self):
         # 10 N / 4.4482216152605 N per pound-force = 2.24808943…
         values = [self.only("conversions", f"10 N {separator} lbf").value for separator in ("to", "in", "->")]
         self.assertEqual(len(set(values)), 1)
         self.assertRegex(values[0], r"^2\.248089\d* lbf$")
 
+    @needs_qalc
     def test_incompatible_units_only_give_a_message(self):
         row = self.only("conversions", "10 N to furlong")
         self.assertEqual((row.kind, row.detail), ("message", "Unknown or incompatible conversion units"))
@@ -1255,6 +1270,7 @@ class ChildProcessTests(EngineTestCase):
         with self.cancelled_once_running() as cancelled:
             self.assertEqual(SearchEngine().suggestions("10 kg", cancelled, "convert:weight"), [])
 
+    @needs_qalc
     def test_qalc_batch_isolates_failing_expressions(self):
         outcomes = engine.qalc_batch(["10 kg to -g", "1/0", "10 °C to -°F"])
         self.assertEqual(outcomes[0], ("10000 g", None))
@@ -1262,6 +1278,7 @@ class ChildProcessTests(EngineTestCase):
         self.assertIsInstance(outcomes[1][1], ValueError)
         self.assertEqual(outcomes[2], ("50 °F", None))
 
+    @needs_qalc
     def test_qalc_batch_gets_the_expressions_over_its_input_and_not_in_a_file(self):
         with mock.patch.object(engine, "run_process", wraps=engine.run_process) as run:
             self.assertEqual(engine.qalc_batch(["10 kg to -g", "2 kg to -g"]), [("10000 g", None), ("2000 g", None)])
@@ -1276,6 +1293,7 @@ class ChildProcessTests(EngineTestCase):
                                   stdout=subprocess.PIPE)
         self.assertEqual((done.returncode, done.stdout), (0, "TEN KG\n"))
 
+    @needs_qalc
     def test_qalc_batch_that_takes_longer_than_one_wait_still_answers(self):
         real = shutil.which("qalc")
         self.fake_programs("qalc", script=f"#!/bin/sh\nsleep 0.3\nexec {real} \"$@\"\n")
