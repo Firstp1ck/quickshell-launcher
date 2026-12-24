@@ -133,7 +133,7 @@ leave_caller_session()
 live = actions_from_environment()
 live.start_application('window.desktop')
 live.start_application('terminal.desktop')
-"""], cwd=PROJECT, capture_output=True, text=True, timeout=15)
+"""], cwd=PROJECT, input="", capture_output=True, text=True, timeout=15)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
         programs = sorted(self.captured(2), key=lambda program: program["program"])
         self.assertEqual([(p["program"], p["args"]) for p in programs],
