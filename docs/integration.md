@@ -16,7 +16,11 @@ python3 -c 'from gi.repository import Gio'
 
 The first command prints one path per tool, the second prints nothing, and the last prints `stopped`. The [README](../README.md#requirements) says which feature needs which tool.
 
-Hyprland runs the launcher from that checkout. If yours is somewhere else, change `repository` at the top of [`hypr/launcher.lua`](../hypr/launcher.lua). The checkout has to stay there, on a commit that contains the launcher.
+Hyprland runs the launcher from the checkout named as `repository` at the top of [`hypr/launcher.lua`](../hypr/launcher.lua). If yours is somewhere else, use its path in the lines below and add this line above them. The checkout has to stay there, on a commit that contains the launcher.
+
+```lua
+QUICKSHELL_LAUNCHER = { repository = "/path/to/quickshell-launcher" }
+```
 
 ## Decisions to confirm
 
@@ -83,16 +87,16 @@ If something fails, `qs log -p <checkout>/quickshell/launcher/shell.qml` prints 
 Hyprland runs every binding of a combination, so disable the one of Wofi first. Otherwise both launchers open.
 
 1. In `~/.config/hypr/sources_lua/keybindings.lua`, comment out the `bind_exec(mainMod, "SPACE", …)` call that starts with `pkill wofi`. It spans several lines.
-2. In `hypr/launcher.lua`, set the combination:
+2. In `~/.config/hypr/hyprland.lua`, set the combination in a line above the ones that load the launcher. If you already set `repository` there, add `keys` to that table.
 
    ```lua
-   local keys = "SUPER + SPACE"
+   QUICKSHELL_LAUNCHER = { keys = "SUPER + SPACE" }
    ```
 
 3. Run `hyprctl reload` and repeat the check with `hyprctl configerrors`.
 4. Press Super + Space. Only the new launcher opens, and a second press closes it.
 
-`hypr/launcher.lua` now differs from the committed version. Keep that in mind when you update the checkout.
+The checkout stays as committed, so an update of it does not meet a local change.
 
 Three other parts still belong to Wofi, and you can leave them:
 
@@ -104,7 +108,7 @@ Three other parts still belong to Wofi, and you can leave them:
 
 Undo the steps in this order. After step 3, Wofi is back on Super + Space.
 
-1. Remove the lines you added to `~/.config/hypr/hyprland.lua`. This removes the binding, the dimming rule and the start at login.
+1. Remove the lines you added to `~/.config/hypr/hyprland.lua`, the one with `QUICKSHELL_LAUNCHER` included. This removes the binding, the dimming rule and the start at login.
 2. Restore the binding in `~/.config/hypr/sources_lua/keybindings.lua`, if you disabled it.
 3. Run `hyprctl reload`, then `hyprctl configerrors`.
 4. Stop the running launcher. Removing the configuration does not end it.
@@ -112,8 +116,6 @@ Undo the steps in this order. After step 3, Wofi is back on Super + Space.
    ```bash
    /mnt/SSD_NVME_4TB/GitHub/quickshell-launcher/bin/quickshell-launcher stop
    ```
-
-5. In the checkout, set `keys` in `hypr/launcher.lua` back to `"SUPER + ALT + SPACE"`.
 
 The launcher's data stays on disk, so a later trial continues where you stopped:
 

@@ -3,9 +3,14 @@
 
 -- The checkout to run from. Hyprland starts the launcher from here, so it must stay in place.
 local repository = "/mnt/SSD_NVME_4TB/GitHub/quickshell-launcher"
--- A free combination for the trial. Change it to "SUPER + SPACE" once the Wofi binding is disabled:
+-- A free combination for the trial. Use "SUPER + SPACE" only once the Wofi binding is disabled:
 -- Hyprland runs every binding of a combination, so both launchers would open.
 local keys = "SUPER + ALT + SPACE"
+-- A configuration replaces the two with a global table it sets before loading this file, so the checkout
+-- stays as committed: QUICKSHELL_LAUNCHER = { keys = "SUPER + SPACE" }
+local chosen = rawget(_G, "QUICKSHELL_LAUNCHER") or {}
+repository = chosen.repository or repository
+keys = chosen.keys or keys
 
 -- One word for the shell, whatever the text holds.
 local function quoted(text)

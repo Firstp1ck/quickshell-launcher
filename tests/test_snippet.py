@@ -19,7 +19,7 @@ REPOSITORY = re.search(r'^local repository = "(.+)"$', SNIPPET, re.M)[1]
 STAND_IN = r"""
 local press, login
 hl = {
-    bind = function(_, action) press = action; print("bind") end,
+    bind = function(keys, action) press = action; print("bind " .. keys) end,
     exec_cmd = function(command) print("exec " .. command) end,
     layer_rule = function(rule) print("namespace " .. rule.match.namespace) end,
     get_monitor_at_cursor = function() return arg[2] and { name = arg[2] } end,
@@ -76,7 +76,15 @@ class SnippetTest(unittest.TestCase):
         [hint, loaded] = self.play(self.loading_lines(self.root / "missing.lua"))
         self.assertRegex(hint, "^notification .*missing.lua")
         self.assertEqual(loaded, "loaded")
-        self.assertEqual(self.play(self.loading_lines(PROJECT / "hypr/launcher.lua"))[0], "bind")
+        self.assertEqual(self.play(self.loading_lines(PROJECT / "hypr/launcher.lua"))[0], "bind SUPER + ALT + SPACE")
+
+    def test_a_configuration_chooses_the_keys_and_the_checkout_without_a_change_to_the_file(self):
+        checkout = self.root / "elsewhere"
+        [chosen] = [block for block in re.findall(r"```lua\n(.*?)```", GUIDE, re.S) if "keys =" in block]
+        chosen = chosen.replace("}", f', repository = "{checkout}" }}')
+        lines = self.play(chosen + self.loading_lines(PROJECT / "hypr/launcher.lua"), "DP-1")
+        self.assertEqual(lines[0], "bind SUPER + SPACE")
+        self.assertEqual(self.commands(lines)[0], f"'{checkout}/bin/quickshell-launcher' toggle 'DP-1'")
 
 
 if __name__ == "__main__":
