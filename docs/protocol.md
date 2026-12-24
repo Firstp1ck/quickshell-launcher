@@ -91,6 +91,12 @@ A timing point of the interface. QML sends it only when `LAUNCHER_TRACE` is set 
 
 A point while no helper runs is lost. Any other `point` is refused like an unknown `op`.
 
+What a reader of the trace file has to know:
+
+- Every request is stamped when its line is read, a point as well. The helper writes its own lines for a request later, so the order of the lines can differ from the order of `ts`. Sort by `ts`.
+- The main menu's rows of an opening can come from QML's own copy. Then no `rows` and no `painted` point follows for them; the `visible` point is the first frame that shows them.
+- `painted` names the first frame after the `rows` point of its `gen`. If newer rows replaced them before that frame, the frame shows the newer rows.
+
 ## Events (helper to QML)
 
 ### `ready`
@@ -182,6 +188,7 @@ A request could not be understood. Shown in the status line.
 - After a restart QML sends `open` again for the session only if the window is still visible, then its current query with a new `gen`. If the window was closed in the meantime the helper is still restarted, so the next opening is warm, and no `open` is sent for the closed session. At no time do two helpers run.
 - After three exits in a row without a `rows` event in between, QML stops restarting and shows "Search is unavailable. Reopen the launcher to retry." The next opening of the window tries again.
 - The helper survives a failing query: it sends a `message` row with tone `error` naming what failed.
+- When the input ends, the helper finishes what runs and exits within two seconds. An activation that has not ended by then is dropped: no event follows for it, and the helper names it on standard error. QML shows nothing for it, because the window is already gone.
 
 ## Test adapters
 

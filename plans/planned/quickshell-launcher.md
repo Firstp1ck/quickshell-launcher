@@ -200,6 +200,8 @@ Progress: wave 0 merged into `feat/launcher` at `fe9003b` (2026-12-24). Waves 1a
 
 Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps its display `1.00000000000`; the calculator rejects numbers of 1e100 or more only when typed, not as results (E15 named this limit imprecisely). The interface sends main-menu queries without the 100 ms pause; the measured phase treats that as part of its baseline. Wave 1b merged at `5384976` (53 tests, re-run by the orchestrator; every protocol example and fixture step validates). Wave 3 and the fixes of the first backend review started from there; the fixes of the helper review started from `2bfc4ef`.
 
+Wave 4 merged at `30cfd2f` (re-run by the orchestrator on the merged tree: 253 unit tests, 127 offscreen interface tests, lint clean, `./dev.sh bench --quick` exit 0 in 44 s). The interface reports its timing points through the helper (`trace` request), because QML has neither a monotonic clock nor a way to append to a file. Baseline candidate of the full benchmark, taken on `2dd3e71`: `/mnt/SSD_NVME_4TB/Development/quickshell-launcher-bench/full-2.json`; the measured phase takes a new baseline on the stabilised tree. Open points from wave 4 for the final report: the software-rendered nested session measures about 199 MiB for Quickshell and 42 MiB for the helper, above the figure decision 4 quotes; the repository has no license; the snippet and the steps of `docs/integration.md` were not run on the real desktop.
+
 ## Review and later phases
 
 1. Before implementation, Neon reads this plan and the engine for edge cases; accepted ones join the ledger.
@@ -324,4 +326,6 @@ Open points from wave 1b, not changed: message rows for input errors carry no wa
 
 ## Problems
 
-None yet.
+- Live test `test_a_helper_that_cannot_start` failed once in six runs: its set-up removed the test home while a compositor wrote its shader cache there (`Directory not empty: …/.cache/mesa_shader_cache`). Fixed in `8214a43` by keeping the shader caches; no recurrence in seven runs.
+- Live test `UseTest.test_files` failed in about one of four runs (`3 != 1` after typing `budget`): the test counted generations instead of waiting for the interface to apply the rows of its last key. Same weakness as review finding I3; fixed with the interface fixes of that review (see the review record).
+- `docs/protocol.md` named the `trace` request one merge before wave 4 implemented it, so the protocol-example test failed on `feat/launcher` between `35fd924` and `30cfd2f`. Passing since the merge of wave 4.
