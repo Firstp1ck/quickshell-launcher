@@ -68,7 +68,7 @@ def owned_folder(path):
     return not path.is_symlink() and regular_file(marker) and marker.read_bytes() == MARKER.encode()
 
 
-def lock_within(descriptor, deadline):
+def lock_within(descriptor, deadline, path, advice=""):
     while True:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -78,8 +78,7 @@ def lock_within(descriptor, deadline):
                 return False
             time.sleep(0.1)
         except OSError as error:
-            raise InstallError(f"Nothing was changed, because the file system does not allow a lock: {error}. "
-                               "Set XDG_DATA_HOME to a directory on a local disk") from error
+            raise InstallError(f"Nothing was changed, because {path} cannot be locked: {error}{advice}") from error
 
 
 def is_open_at(descriptor, path):
@@ -93,6 +92,7 @@ def is_open_at(descriptor, path):
 def only_one(root):
     """Keep other installations and removals out. The directory itself is locked, so no lock file is needed."""
     deadline = time.monotonic() + LOCK_SECONDS
+    advice = ". Set XDG_DATA_HOME to a directory on a local disk"  # NFS may refuse to lock a directory.
     while time.monotonic() < deadline:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
@@ -101,7 +101,7 @@ def only_one(root):
             continue  # Another one ended here and removed the directory.
         try:
             # The one before may have removed the directory, and a lock on a removed one keeps nobody out.
-            if not lock_within(descriptor, deadline) or not is_open_at(descriptor, root):
+            if not lock_within(descriptor, deadline, root, advice) or not is_open_at(descriptor, root):
                 continue
             try:
                 yield
@@ -128,7 +128,7 @@ def no_starts():
     path = Path(os.environ["QUICKSHELL_LAUNCHER_SERVED"]).with_name("quickshell-launcher.lock")
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     try:
-        if not lock_within(descriptor, time.monotonic() + LOCK_SECONDS):
+        if not lock_within(descriptor, time.monotonic() + LOCK_SECONDS, path):
             raise InstallError("Nothing was changed, because another start or stop of the launcher does not end")
         yield descriptor
     finally:
@@ -236,7 +236,8 @@ def recover(root, staged=None):
     """
     for left in root.glob(".app-*"):
         if left != staged and owned_folder(left):
-            if regular_file(left / PENDING):
+            # Without an old copy it was a first installation, and the complete copy it put in place may stay.
+            if regular_file(left / PENDING) and (exists(left / "old") or exists(left / "new")):
                 put_back(root / "app", left)
             end_staging(root / "app", left)
 
@@ -341,14 +342,22 @@ def replace(app, staged, bundle, lock):
         (staged / "pending.new").rename(staged / PENDING)
         put_in_place(app, staged)
         write_command(command_text(app))
+        # From here on the update either gets to its end or is undone because of the launcher.
+        on_end_signals(keep_going)
         if restart:
             status, _, errors = control(app, "start", lock)
             if status:
                 raise InstallError(f"The new version did not start. {errors}")
-        on_end_signals(keep_going)
         (staged / PENDING).unlink()
     except (Exception, KeyboardInterrupt) as error:
         on_end_signals(keep_going)
+        if restart:
+            try:
+                stop_running(app, bundle, lock)
+            except InstallError as problem:
+                # Its files have to stay with it.
+                (staged / PENDING).unlink(missing_ok=True)
+                raise InstallError(f"The update could not be undone, because the new launcher does not stop. {error}") from problem
         if exists(staged / PENDING):
             put_back(app, staged)
         if command is None:

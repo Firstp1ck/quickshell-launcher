@@ -386,6 +386,54 @@ install.exchange = swap_and_end""")
                     self.assertIn("It was interrupted", done.stderr)
                     self.assert_old_installation()
 
+    CONTROL = """
+real_control, starts = install.control, []
+def control(app, command, lock):
+    answer = real_control(app, command, lock)
+    if command == "start":
+        starts.append(app)
+        if len(starts) == 1:
+            {then}
+    return answer
+install.control = control"""
+
+    def test_a_signal_during_the_restart_does_not_mix_two_versions(self):
+        self.installed_before()
+        self.succeed("start", program=self.command)
+        done = self.install_with("import signal" + self.CONTROL.format(then="os.kill(os.getpid(), signal.SIGTERM)"))
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertFalse((self.data / "app/before").exists())
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+        self.succeed("status", program=self.command)
+
+    def test_a_new_launcher_that_runs_is_stopped_before_the_update_is_undone(self):
+        self.installed_before()
+        self.succeed("start", program=self.command)
+        done = self.install_with(self.CONTROL.format(then='return 1, "", "odd"'))
+        self.assertIn("The new version did not start. odd", done.stderr)
+        self.assert_old_installation()
+        calls = [json.loads(line)["arguments"] for line in (self.fake / "calls").read_text().splitlines()]
+        kinds = [next(kind for kind in ("kill", "ipc", "-n") if kind in call) for call in calls]
+        last = [kind for kind in kinds if kind != "ipc"]
+        self.assertEqual(last[-3:], ["kill", "kill", "-n"])  # The second one found no instance any more.
+        self.succeed("status", program=self.command)
+
+    def test_a_new_launcher_that_does_not_stop_keeps_its_files(self):
+        self.installed_before()
+        self.succeed("start", program=self.command)
+        then = '(install.Path(os.environ["FAKE_QS"]) / "odd").write_text("1 qs says no"); return 1, "", "odd"'
+        self.assertIn("could not be undone", self.install_with(self.CONTROL.format(then=then)).stderr)
+        self.assertFalse((self.data / "app/before").exists())
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+
+    def test_a_first_installation_that_was_cut_off_stays_usable(self):
+        cut = "write = install.write_command; install.write_command = lambda text: (write(text), os._exit(9))"
+        self.assertEqual(self.install_with(cut).returncode, 9)
+        self.succeed("--version", program=self.command)
+        self.assertIn("no such luck", self.install_with("before_command = lambda: fail()").stderr)
+        self.succeed("--version", program=self.command)
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+
     def test_the_old_copy_stays_until_the_new_one_has_proven_itself(self):
         self.installed_before()
         self.assertEqual(self.install_with("before_command = lambda: os._exit(9)").returncode, 9)
