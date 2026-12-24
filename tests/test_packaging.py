@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -293,6 +294,7 @@ class InstallTest(BundleTestCase):
         self.addCleanup(instance.wait, 10)
         self.addCleanup(instance.kill)
         wait_until(lambda: b"SERVED" in Path(f"/proc/{instance.pid}/environ").read_bytes(), message="no instance")
+        return instance
 
     def installed_before(self):
         self.succeed("--install")
@@ -422,7 +424,7 @@ install.control = control"""
         self.installed_before()
         self.succeed("start", program=self.command)
         # The process comes with the new launcher, because the old one has to stop before.
-        then = 'subprocess.Popen(["sleep", "30"], env=marks); (install.Path(os.environ["FAKE_QS"]) / "odd").write_text("1 qs says no"); return 1, "", "odd"'
+        then = 'subprocess.Popen(["sleep", "30"], env=marks, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); (install.Path(os.environ["FAKE_QS"]) / "odd").write_text("1 qs says no"); return 1, "", "odd"'
         marks = ("import subprocess; marks = {'PATH': '/usr/bin:/bin', 'QUICKSHELL_LAUNCHER_START': '1', "
                  "'QUICKSHELL_LAUNCHER_SERVED': os.environ['QUICKSHELL_LAUNCHER_SERVED']}")
         self.assertIn("could not be undone", self.install_with(marks + self.CONTROL.format(then=then)).stderr)
@@ -630,6 +632,36 @@ install.control = control"""
                 self.assertIn("The new version did not start", self.run_bundle("--install")[2])
                 self.assert_old_installation()
                 self.succeed("status", program=self.command)
+
+    def test_a_launcher_that_ends_without_a_confirmation_counts_as_running(self):
+        self.installed_before()
+        self.succeed("start", program=self.command)  # `stop` does nothing before the first start.
+        write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 126\n")
+        old = self.data / "app/usr/bin/qs"
+        works = old.read_text()
+        # Seen by its qs, or only by its process; both end when they are told to, but qs reports an error.
+        for seen in ("running", "stopped"):
+            with self.subTest(status=seen):
+                instance = self.play_instance()
+                write_executable(old, f'''#!/bin/sh
+case "$*" in
+    *kill*) kill {instance.pid} 2>/dev/null; echo "an error"; exit 1 ;;
+    *ipc*) [ {seen} = running ] && kill -0 {instance.pid} 2>/dev/null && echo closed; exit 0 ;;
+esac
+touch "$FAKE_QS/started"
+exit 1
+''')
+                reaper = threading.Thread(target=instance.wait)
+                reaper.start()
+                status, output, errors = self.run_bundle("--install")
+                reaper.join(10)
+                self.assertEqual((status, output), (1, ""))
+                self.assertIn("The new version did not start", errors)
+                self.assertTrue((self.data / "app/before").exists())
+                self.assertTrue((self.fake / "started").exists())  # The old one was asked to start again.
+                (self.fake / "started").unlink()
+        write_executable(old, works)
+        self.assert_old_installation()
 
     def test_an_installation_whose_qs_always_fails_is_removable(self):
         write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 126\n")

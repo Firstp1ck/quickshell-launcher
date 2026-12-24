@@ -185,12 +185,13 @@ def stop_running(app, bundle, lock):
 
     The installed copy is asked first, because its qs is the one that most likely started the instance.
     """
-    problem, stopped = None, True
+    # One sign of it is enough, because what a broken qs says later must not hide it.
+    ran, problem = instance_is_left(), None
     for each in (app, bundle) if lock is not None else ():
         if not (each / "AppRun").is_file():
             continue
         # `status` also ends with 1 when an instance does not answer, and then prints no state.
-        stopped = control(each, "status", lock)[1] == "stopped"
+        ran = control(each, "status", lock)[1] != "stopped" or ran
         # Asked in any case, because an instance that still loads counts as stopped there.
         status, _, errors = control(each, "stop", lock)
         if not status:
@@ -200,12 +201,12 @@ def stop_running(app, bundle, lock):
                 if time.monotonic() >= deadline:
                     raise InstallError("Nothing was changed, because the process of the running launcher does not end")
                 time.sleep(0.1)
-            return not stopped
+            return ran
         if "qs was not found" not in errors:
             problem = errors
     # A qs that fails says nothing about the launcher, but its process does.
     if not instance_is_left():
-        return not stopped
+        return ran
     if problem:
         raise InstallError(f"Nothing was changed, because the running launcher did not stop. {problem}")
     raise InstallError("Nothing was changed, because a launcher runs and cannot be stopped from here. "
