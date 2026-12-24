@@ -1,6 +1,6 @@
 """The long-lived process behind the launcher window; docs/protocol.md is its contract.
 
-Threads: "input" reads lines, "requests" dispatches them, "query" searches, "actions" activates
+Threads: "input" reads lines from the first moment, "requests" starts the helper and dispatches them, "query" searches, "actions" activates
 rows, and each kind of background job has its own, so a slow job never delays typing. "input"
 never waits for another thread and the main thread only waits for the end, so neither can be
 held up by a QML that stopped reading. `Helper.lock` guards the session and the engine's
@@ -26,7 +26,7 @@ from backend.trace import Trace
 
 # engine.stop_process gives a child one second before it kills it; the exit must stay below two.
 SHUTDOWN_LIMIT = 1.7
-# How much of it requests received before the end of input get; the rest is for the children.
+# How much of it the start and requests received before the end of input get; the rest is for the children.
 DISPATCH_LIMIT = 0.5
 INPUT_ENDED = None  # Takes the place of an exit status: the dispatching thread reports that one.
 INDEX_WAIT_LIMIT = 180  # The time engine.refresh_file_index allows a build, here one of another process.
@@ -417,13 +417,11 @@ def read_requests(requests, lines, ended):
         lines.put(None)
 
 
-def serve(helper, requests, ended):
+def serve(helper, lines, ended):
     """Start the helper and handle requests until the input ends; then report the exit status."""
     status = 1
     try:
         helper.start()
-        lines = SimpleQueue()
-        threading.Thread(target=read_requests, args=(requests, lines, ended), name="input", daemon=True).start()
         while (received := lines.get()) is not None:
             helper.handle(*received)
         status = 0
@@ -438,21 +436,24 @@ def main():
     except ValueError as error:
         print(f"Launcher helper: {error}", file=sys.stderr)
         return 2
-    trace = Trace(os.environ.get("LAUNCHER_TRACE"))  # Before the working directory changes.
-    leave_caller_session()
     ended = SimpleQueue()  # Its put() is safe in a signal handler.
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: ended.put(0))
+    lines = SimpleQueue()
+    # Before everything that can wait, so the end of the input is noticed during the start as well.
+    threading.Thread(target=read_requests, args=(requests, lines, ended), name="input", daemon=True).start()
+    trace = Trace(os.environ.get("LAUNCHER_TRACE"))  # Before the working directory changes.
+    leave_caller_session()
     helper = Helper(EventStream(events, trace), trace, actions)
     # The main thread does nothing else, so a blocked request or pipe cannot delay the exit.
-    threading.Thread(target=serve, args=(helper, requests, ended), name="requests", daemon=True).start()
+    threading.Thread(target=serve, args=(helper, lines, ended), name="requests", daemon=True).start()
     status = ended.get()
     deadline = time.monotonic() + SHUTDOWN_LIMIT
     if status is INPUT_ENDED:
         try:
             status = ended.get(timeout=DISPATCH_LIMIT)
         except Empty:
-            status = 0  # QML keeps the pipe open but does not read, so the rest cannot be handled.
+            status = 0  # The start still waits, or QML keeps the pipe open but does not read.
     helper.shutdown(deadline)
     # A plain return would wait for a thread that still downloads or writes to a full pipe.
     os._exit(status)

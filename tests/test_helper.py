@@ -15,7 +15,7 @@ import time
 from backend import engine, protocol
 from tests.support import (PROJECT, STUBBORN_PROGRAM, clipboard_database, desktop_entry, file_index, rate_cache,
                            rate_source, wait_until, write_executable, write_text)
-from tests.support.helper import HelperTestCase, is_running
+from tests.support.helper import HelperProcess, HelperTestCase, is_running
 
 
 MENUS = ["Find files and directories", "Search the web", "Convert currencies and units", "Calculate",
@@ -79,14 +79,15 @@ os._exit(rates.thread.is_alive())
 HELD_LOCK = """
 import os, threading, time
 from backend.actions import actions_from_environment
-from backend.helper import EventStream, Helper, Trace, serve
+from backend.helper import EventStream, Helper, Trace, read_requests, serve
 from queue import SimpleQueue
 trace = Trace(os.environ["LAUNCHER_TRACE"])
 helper = Helper(EventStream(1, trace), trace, actions_from_environment())
 requests, writer = os.pipe()
-ended = SimpleQueue()
+lines, ended = SimpleQueue(), SimpleQueue()
 with helper.lock:
-    threading.Thread(target=serve, args=(helper, requests, ended), daemon=True).start()
+    threading.Thread(target=read_requests, args=(requests, lines, ended), daemon=True).start()
+    threading.Thread(target=serve, args=(helper, lines, ended), daemon=True).start()
     os.write(writer, b'{"op": "close", "session": 1}\\n{"op": "trace", "point": "hidden", "session": 1, "gen": 0}\\n')
     time.sleep(1)
     with open(os.environ["FAKE_CAPTURE"] + "/released", "w") as output:
@@ -176,6 +177,47 @@ class StartTests(QuietTestCase):
         wait_until(announced, timeout=10)
         self.assertEqual(helper.wait(event="changed"), {"event": "changed", "modes": ["main"]})
         self.assertIn("New Program", titles(helper.query("main")))
+
+    def hold_start(self):
+        """Start a helper that waits for the import lock; return it and the lock."""
+        self.state.mkdir(parents=True, exist_ok=True)
+        lock = (self.state / "import.lock").open("w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        helper = HelperProcess(self.stderr)
+        self.helpers.append(helper)
+        opened = str(self.state / "import.lock")
+        wait_until(lambda: opened in self.open_files(helper.process.pid), message="the helper does not wait")
+        return helper, lock
+
+    @staticmethod
+    def open_files(pid):
+        targets = []
+        for path in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                targets.append(os.readlink(path))
+            except OSError:
+                continue  # Closed since the directory was read.
+        return targets
+
+    def test_end_of_input_ends_a_helper_whose_start_still_waits(self):
+        helper, _ = self.hold_start()
+        helper.process.stdin.close()
+        status, seconds = helper.finish()
+        self.assertEqual(status, 0)
+        self.assertLess(seconds, 2)
+        self.assertEqual(helper.events, [])
+
+    def test_requests_received_during_the_start_are_handled_in_order_afterwards(self):
+        helper, lock = self.hold_start()
+        helper.send("open", session=1)
+        helper.send("first")
+        helper.send("second")
+        self.assertEqual(helper.events, [])
+        lock.close()
+        helper.wait(event="error", message="Unknown request: second")
+        self.assertEqual([event.get("message", event["event"]) for event in helper.events],
+                         ["ready", "rows", "Unknown request: first", "Unknown request: second"])
 
     def test_malformed_action_adapter_ends_the_start(self):
         os.environ["LAUNCHER_ACTIONS"] = "live"
