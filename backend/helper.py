@@ -1,0 +1,434 @@
+"""The long-lived process behind the launcher window; docs/protocol.md is its contract.
+
+Threads: "requests" reads and dispatches, "query" searches, "actions" activates rows, and each
+kind of background job has its own, so a slow job never delays typing. The main thread only
+waits for the end. `Helper.lock` guards the session and the engine's per-opening state, and
+events that depend on them are sent while holding it.
+"""
+
+import os
+from queue import SimpleQueue
+import signal
+import sys
+import threading
+import time
+
+# First: adds the Flatpak directories before anything else can make GLib read them.
+from backend import apps
+from backend import engine, migrate, protocol
+from backend.actions import actions_from_environment, leave_caller_session
+from backend.cli import report_import_failures
+from backend.engine import Decision, Suggestion
+from backend.paths import resolve_paths
+from backend.trace import Trace
+
+
+# engine.stop_process gives a child one second before it kills it; the exit must stay below two.
+SHUTDOWN_LIMIT = 1.7
+INDEX_WAIT_LIMIT = 180  # The time engine.refresh_file_index allows a build, here one of another process.
+INDEX_WAIT_STEP = 0.25
+RATE_MODES = ["conversions", "convert:", "calculator"]
+OFFLINE_STATUS = "Offline · using cached rates; connect and press Enter/Tab to retry missing rates"
+
+
+def take_protocol_streams():
+    """Move the protocol to descriptors no child can inherit; return (requests, events).
+
+    Libraries and children that use descriptors 0 and 1 without asking then reach /dev/null.
+    """
+    requests, events = os.dup(0), os.dup(1)  # Python makes the copies close-on-exec.
+    null = os.open(os.devnull, os.O_RDWR | os.O_CLOEXEC)
+    os.dup2(null, 0)
+    os.dup2(null, 1)
+    os.close(null)
+    return requests, events
+
+
+class EventStream:
+    """Writes whole events, one at a time."""
+
+    def __init__(self, descriptor, trace):
+        self.descriptor = descriptor
+        self.trace = trace
+        self.lock = threading.Lock()
+
+    def send(self, event, **fields):
+        message = {"event": event, **fields}
+        data = memoryview(protocol.encode(message))
+        with self.lock:
+            self.trace.event(message)
+            try:
+                while data:
+                    data = data[os.write(self.descriptor, data):]
+            except BrokenPipeError:
+                # QML is gone. The end of the requests follows and ends the helper; until
+                # then an accepted activation must still be carried out.
+                pass
+
+
+class Cancellation:
+    """What the engine asks for `is_set`: true once cancelled, or once the helper stops."""
+
+    def __init__(self, stopping):
+        self.stopping = stopping
+        self.event = threading.Event()
+
+    def set(self):
+        self.event.set()
+
+    def is_set(self):
+        return self.event.is_set() or self.stopping.is_set()
+
+
+class Worker:
+    """Runs tasks one after the other in a thread of its own."""
+
+    def __init__(self, name):
+        self.tasks = SimpleQueue()
+        self.thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self.thread.start()
+
+    def submit(self, task, *arguments):
+        self.tasks.put((task, arguments))
+
+    def _run(self):
+        # The task and its arguments must not stay in a local variable while the thread
+        # waits, because they may hold clipboard previews.
+        while self._run_next(*self.tasks.get()):
+            pass
+
+    @staticmethod
+    def _run_next(task, arguments):
+        if task is None:
+            return False
+        try:
+            task(*arguments)
+        except Exception as error:
+            # The text of an unexpected error could quote what the user typed or copied.
+            print(f"Launcher helper: {task.__name__} failed: {type(error).__name__}", file=sys.stderr)
+        return True
+
+    def finish(self, deadline):
+        self.tasks.put((None, ()))
+        self.thread.join(max(0, deadline - time.monotonic()))
+
+
+class Session:
+    """One opening of the window."""
+
+    def __init__(self, number, stopping):
+        self.number = number
+        self.generation = 0  # The newest one received; mode and rows belong to it.
+        self.mode = "main"
+        self.rows = None  # The suggestions once they were sent.
+        self.query = Cancellation(stopping)
+        self.scan = Cancellation(stopping)
+        self.scan_started = False
+
+    def cancel(self):
+        self.query.set()
+        self.scan.set()
+        self.rows = None
+
+
+def file_signature(path):
+    try:
+        status = path.stat()
+        return status.st_mtime_ns, status.st_size
+    except OSError:
+        return None
+
+
+def row_message(suggestion, tone=None):
+    row = {"kind": suggestion.kind, "title": suggestion.title}
+    if suggestion.detail:
+        row["detail"] = suggestion.detail
+    if suggestion.kind == "app" and suggestion.icon:
+        row["icon"] = suggestion.icon
+    if tone and suggestion.kind == "message":
+        row["tone"] = tone
+    return row
+
+
+class Helper:
+    def __init__(self, stream, trace, actions):
+        self.stream = stream
+        self.trace = trace
+        self.actions = actions
+        self.lock = threading.RLock()
+        self.stopping = threading.Event()
+        self.session = None
+        self.running = set()  # Kinds of background jobs.
+        self.rates_announced = False
+        self.signatures = {}
+        self.search = None
+        self.workers = {name: Worker(name) for name in
+                        ("query", "actions", "applications", "index", "rates", "scan")}
+
+    def start(self):
+        try:
+            report_import_failures(migrate.import_from_wofi()[0])
+        except Exception as error:
+            # Without the import the launcher only starts with fresh histories and caches.
+            print(f"Launcher import: {error}", file=sys.stderr)
+        # Before the engine reads the files, so a change in between is noticed later.
+        for path in (resolve_paths().rate_cache, resolve_paths().repo_cache):
+            self.cache_changed(path)
+        self.search = engine.SearchEngine(apps.list_applications())
+        self.stream.send("ready", protocol=protocol.VERSION)
+
+    def shutdown(self):
+        """End every child the helper waits for; programs started for the user keep running."""
+        self.stopping.set()
+        deadline = time.monotonic() + SHUTDOWN_LIMIT
+        # The other workers have no children, and a download cannot be interrupted.
+        for name in ("actions", "query", "index", "scan"):
+            self.workers[name].finish(deadline)
+
+    # Requests
+
+    def handle(self, line):
+        try:
+            request = protocol.decode_request(line)
+        except protocol.ProtocolError as error:
+            self.trace.invalid_request()
+            self.stream.send("error", message=str(error))
+            return
+        self.trace.request(request)
+        operation = {"open": self.open, "query": self.query, "activate": self.activate, "close": self.close}
+        operation[request["op"]](request)
+
+    def open(self, request):
+        with self.lock:
+            if self.session:
+                self.session.cancel()
+            session = self.session = Session(request["session"], self.stopping)
+            self.search.repos_loading = False
+            self.search.repo_error = ""
+            self.search.rate_status = "cached"
+            self.answer(session, 0, "main", "", session.query)
+            self.reload_rates()
+            if self.cache_changed(resolve_paths().repo_cache):
+                self.search.repositories = engine.cached_repositories()
+            self.start_job("applications", apps.list_applications, self.applications_listed)
+            self.start_job("index", self.refresh_index, self.index_refreshed)
+            self.start_job("rates", engine.exchange_rates, self.rates_refreshed)
+
+    def query(self, request):
+        with self.lock:
+            session = self.session
+            if not session or request["session"] != session.number or request["gen"] <= session.generation:
+                return
+            session.generation, session.mode = request["gen"], request["mode"]
+            session.rows = None
+            session.query.set()
+            session.query = Cancellation(self.stopping)
+            if request["mode"] == "repos" and not session.scan_started:
+                session.scan_started = True
+                self.search.repos_loading = True
+                # Not through start_job(): the cancelled scan of the previous session may still be
+                # ending, and this session must get its own afterwards.
+                self.workers["scan"].submit(self.scan_repositories, session)
+            self.workers["query"].submit(self.answer, session, request["gen"], request["mode"],
+                                         request["text"], session.query)
+
+    def activate(self, request):
+        with self.lock:
+            session, suggestion, mode = self.session, None, None
+            # Rows exist only once those of the newest generation were sent.
+            if (session and request["session"] == session.number and request["gen"] == session.generation
+                    and session.rows is not None and 0 <= request["row"] < len(session.rows)):
+                suggestion, mode = session.rows[request["row"]], session.mode
+        # Refusals go through the worker too, so effects keep the order of the requests.
+        self.workers["actions"].submit(self.carry_out, request, suggestion, mode)
+
+    def close(self, request):
+        with self.lock:
+            if self.session and self.session.number == request["session"]:
+                self.session.cancel()
+                self.session = None
+
+    # Queries and activations
+
+    def answer(self, session, generation, mode, text, cancelled):
+        if cancelled.is_set():
+            return
+        tone = None
+        try:
+            rows = self.search.suggestions(text, cancelled, mode) or [Suggestion("message", "No fuzzy matches")]
+        except Exception as error:
+            rows, tone = [Suggestion("message", "Search unavailable", str(error))], "error"
+        with self.lock:
+            # A newer query, a close and a newer session all cancel under the same lock.
+            if not cancelled.is_set():
+                self.stream.send("rows", session=session.number, gen=generation,
+                                 rows=[row_message(row, tone) for row in rows])
+                session.rows = rows
+
+    def carry_out(self, request, suggestion, mode):
+        def send_effect(decision):
+            fields = {name: getattr(decision, name) for name in protocol.EFFECTS[decision.effect]}
+            self.stream.send("effect", session=request["session"], gen=request["gen"],
+                             effect=decision.effect, **fields)
+
+        if suggestion is None:
+            send_effect(Decision("none"))
+            return
+        decision = engine.decide(suggestion, request["key"], mode)
+        if decision.after_close:
+            send_effect(decision)
+            outcome = engine.carry_out(decision, self.actions)
+            if outcome.effect == "error":
+                # The window, and with it the status line, is already gone.
+                self.actions.notify(outcome.message)
+            return
+        send_effect(engine.carry_out(decision, self.actions))
+        if decision.refresh_rates:
+            with self.lock:
+                self.rates_announced = True
+                self.send_status("Refreshing currency rates…")
+                # A download that already runs answers this request as well.
+                self.start_job("rates", lambda: engine.exchange_rates(force=True), self.rates_refreshed)
+
+    # Background jobs
+
+    def send_status(self, text, tone="info"):
+        if self.session:
+            self.stream.send("status", text=text, tone=tone)
+
+    def start_job(self, kind, work, done):
+        """Run work in the background unless a job of this kind runs; then done(result, error), locked."""
+        with self.lock:
+            if kind not in self.running:
+                self.running.add(kind)
+                self.workers[kind].submit(self.run_job, kind, work, done)
+
+    def run_job(self, kind, work, done):
+        result = failure = None
+        try:
+            result = work()
+        except Exception as error:
+            failure = error
+        with self.lock:
+            self.running.discard(kind)
+            if not self.stopping.is_set():
+                done(result, failure)
+
+    def cache_changed(self, path):
+        """Tell whether a file changed since the last call for it."""
+        signature = file_signature(path)
+        changed = self.signatures.get(path) != signature
+        self.signatures[path] = signature
+        return changed
+
+    def reload_rates(self):
+        if self.cache_changed(resolve_paths().rate_cache):
+            self.search.rates = engine.read_rate_cache()
+
+    def applications_listed(self, applications, error):
+        if error:
+            self.send_status(str(error), "error")
+        elif sorted(applications) != sorted(self.search.applications):
+            self.search.set_applications(applications)
+            self.stream.send("changed", modes=["main"])
+
+    def refresh_index(self):
+        """Bring the file index up to date; return whether it changed."""
+        if not engine.index_needs_refresh():
+            return False
+        deadline = time.monotonic() + INDEX_WAIT_LIMIT
+        while (built := engine.refresh_file_index(self.stopping)) is not None:
+            if built:
+                # The search roots may have been edited while the index was built.
+                current = engine.index_is_current()
+            else:
+                # Another process builds it. Nothing announces its end, and the list has to update by itself.
+                self.stopping.wait(INDEX_WAIT_STEP)
+                current = not engine.index_needs_refresh()
+            if current:
+                return True
+            if time.monotonic() >= deadline:
+                raise TimeoutError("The file index is still being built")
+        return False
+
+    def index_refreshed(self, changed, error):
+        if error:
+            self.send_status(str(error), "error")
+        elif changed:
+            self.stream.send("changed", modes=["files"])
+
+    def rates_refreshed(self, result, error):
+        announced, self.rates_announced = self.rates_announced, False
+        before = self.search.rates
+        if error:
+            self.search.rate_status = "offline cache" if self.search.rates else ""
+        else:
+            self.search.rates, self.search.rate_status = result
+        # Another process may have written newer rates than this job saw.
+        self.reload_rates()
+        if error:
+            status = str(error), "error"
+        elif self.search.rate_status == "offline cache":
+            status = OFFLINE_STATUS, "warning"
+        elif announced or self.search.rate_status != "cached" or self.search.rates != before:
+            status = "", "info"
+        else:
+            return  # The rates were still fresh.
+        self.stream.send("changed", modes=RATE_MODES)
+        self.send_status(*status)
+
+    def scan_repositories(self, session):
+        if session.scan.is_set():
+            return
+        paths, failure = None, ""
+        try:
+            paths = engine.discover_repositories(session.scan)
+        except Exception as error:
+            failure = str(error)
+        with self.lock:
+            # Set by close and by a newer session, whose own state must stay untouched.
+            if session.scan.is_set():
+                return
+            self.search.repos_loading = False
+            self.search.repo_error = failure
+            if paths is not None:
+                self.search.repositories = paths
+            self.stream.send("changed", modes=["repos"])
+
+
+def serve(helper, requests, ended):
+    """Start the helper and handle requests until the input ends; then report the exit status."""
+    status = 1
+    try:
+        helper.start()
+        with open(requests, "rb") as lines:
+            for line in lines:
+                helper.handle(line)
+        status = 0
+    finally:
+        ended.put(status)
+
+
+def main():
+    requests, events = take_protocol_streams()
+    try:
+        actions = actions_from_environment()
+    except ValueError as error:
+        print(f"Launcher helper: {error}", file=sys.stderr)
+        return 2
+    trace = Trace(os.environ.get("LAUNCHER_TRACE"))  # Before the working directory changes.
+    leave_caller_session()
+    ended = SimpleQueue()  # Its put() is safe in a signal handler.
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: ended.put(0))
+    helper = Helper(EventStream(events, trace), trace, actions)
+    # The main thread does nothing else, so a blocked request or pipe cannot delay the exit.
+    threading.Thread(target=serve, args=(helper, requests, ended), name="requests", daemon=True).start()
+    status = ended.get()
+    helper.shutdown()
+    # A plain return would wait for a thread that still downloads or writes to a full pipe.
+    os._exit(status)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
