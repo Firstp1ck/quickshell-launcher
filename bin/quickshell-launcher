@@ -42,10 +42,11 @@ fail() {
 }
 
 # Call a function of the running instance and print its answer. Fails when none answers.
+# Without the `--`, qs takes a monitor name that begins with a dash for an option of its own.
 # qs reports an instance that is still loading ("Target not found.") with status 0, so the output decides.
 call() {
     local answer status=0
-    answer=$(timeout "$CALL_SECONDS" qs ipc -p "$config" call launcher "$@" 2>/dev/null </dev/null) || status=$?
+    answer=$(timeout "$CALL_SECONDS" qs ipc -p "$config" call -- launcher "$@" 2>/dev/null </dev/null) || status=$?
     # Starting another instance would not help, and the two would compete.
     ((status != 124)) || fail "the running launcher does not answer"
     ((status == 0)) || return 1
@@ -121,14 +122,18 @@ start() {
     trap - EXIT
 }
 
+# End the instance, also one that still loads or answers no calls. Only qs can tell when none is left: it reports a
+# failed connection with the same status as a missing instance, so the output decides.
 stop() {
-    running || return 0
-    local deadline=$((SECONDS + CALL_SECONDS))
-    timeout "$CALL_SECONDS" qs kill -p "$config" </dev/null >/dev/null 2>&1 9>&- || fail "the launcher could not be stopped"
-    while running; do
-        ((SECONDS < deadline)) || fail "the launcher still runs after $CALL_SECONDS s"
+    local deadline=$((SECONDS + CALL_SECONDS)) answer status
+    while ((SECONDS < deadline)); do
+        status=0
+        answer=$(timeout "$((deadline - SECONDS))" qs kill -p "$config" 2>&1 </dev/null 9>&-) || status=$?
+        [[ $answer != *"No running instances"* ]] || return 0
+        ((status != 127)) || fail "qs was not found"
         sleep 0.05
     done
+    fail "the launcher still runs after $CALL_SECONDS s"
 }
 
 command=${1:-}
