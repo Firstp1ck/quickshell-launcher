@@ -18,6 +18,10 @@ ours() {
 if [[ -e $served || -L $served ]] && ! ours "$served"; then
     fail "this belongs to something else and is not touched: $served"
 fi
+# An instance that answers no calls still uses these files, and no second one could start beside it. It may also be one
+# that was told to end a moment ago.
+mark=QUICKSHELL_LAUNCHER_SERVED=$served
+end_marked || fail "a launcher that does not answer cannot be ended"
 # Left behind by starts that were interrupted. The start lock is held, so no other start uses them.
 for left in "$served".??????; do
     if ours "$left"; then rm -rf -- "$left"; fi

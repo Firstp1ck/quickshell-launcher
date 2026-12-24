@@ -123,7 +123,7 @@ class PublishTest(unittest.TestCase):
 
     COMMIT, OTHER = "a" * 40, "b" * 40
 
-    def publish(self, state, tag=COMMIT, tag_after_upload=None, annotated=True):
+    def publish(self, state, tag=COMMIT, tag_after_upload=None, annotated=True, left=""):
         """Run the script against a gh that keeps what was uploaded. Return its result, those names and whether the
         release is public. The tag leads to these commits, and an empty one cannot be read."""
         with tempfile.TemporaryDirectory() as folder:
@@ -146,7 +146,7 @@ case "$1 $2" in
     "api "*) printf '%s\\n' "$RELEASE_STATE" ;;
     "release create"|"release upload") for each in "${@:4}"; do case $each in Quickshell_*) [[ $each == *' '* ]] || { test -f "$each"; echo "$each"; } ;; esac; done > "$UPLOADED"
         printf '%s' "$TAG_AFTER_UPLOAD" > "$TAG" ;;
-    "release view") cat "$UPLOADED" ;;
+    "release view") cat "$UPLOADED"; printf '%s' "$LEFT_IN_DRAFT" ;;
     "release edit") [[ " $* " != *" v0.1.0 --draft=false "* ]] || touch "$PUBLIC" ;;
     *) exit 2 ;;
 esac
@@ -158,7 +158,7 @@ esac
                                     env=dict(os.environ, PATH=str(fake.parent) + os.pathsep + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1",
                                              RELEASE_STATE=state, UPLOADED=str(uploaded), PUBLIC=str(public), TAG=str(root / "tag"),
                                              TAG_AFTER_UPLOAD=tag if tag_after_upload is None else tag_after_upload,
-                                             ANNOTATED="1" if annotated else "", GITHUB_SHA=self.COMMIT))
+                                             ANNOTATED="1" if annotated else "", LEFT_IN_DRAFT=left, GITHUB_SHA=self.COMMIT))
             return result, uploaded.read_text().split() if uploaded.exists() else [], public.exists()
 
     def test_the_appimage_and_the_sources_are_separate_downloads(self):
@@ -188,3 +188,8 @@ esac
     def test_a_published_release_is_not_replaced(self):
         result, uploaded, public = self.publish("false")
         self.assertEqual((result.returncode, uploaded, public), (1, [], False))
+
+    def test_a_draft_with_other_files_stays_private(self):
+        result, uploaded, public = self.publish("true", left="Quickshell_Launcher-0.0.9-x86_64.AppImage\n")
+        self.assertEqual((result.returncode, uploaded, public), (1, self.FILES, False))
+        self.assertIn("0.0.9", result.stderr)

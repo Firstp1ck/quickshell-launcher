@@ -91,6 +91,8 @@ In the AppImage the launcher runs with bundled programs, and `packaging/AppRun` 
 
 The AppImage has another path every time it is mounted, but Quickshell finds a running instance by the path of its configuration. `packaging/serve.sh` therefore copies the interface and the helper to `$XDG_RUNTIME_DIR/quickshell-launcher-app` at every start and runs them from there.
 
+`packaging/install.py` never changes files that a launcher may use. Every version gets a new directory, and moving the symlink `app` is the only step that installs it. Keep it that way, because then an update that fails or is cut off needs no repair. The installer finds running launchers by their environment, so it does not depend on a `qs` that may be broken.
+
 ## Benchmark
 
 ```bash

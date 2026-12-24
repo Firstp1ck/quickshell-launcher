@@ -9,11 +9,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import unittest
 from unittest import mock
 
@@ -24,34 +24,40 @@ from tests.test_wrapper import FAKE_QS
 # The bundled Python gets PYTHONHOME, which the Python of this computer must not follow.
 PYTHON = f'#!/bin/sh\nexec "{sys.executable}" -B -E "$@"\n'
 MARKER = "# Managed by Quickshell Launcher\n"
-# Runs install.py with a problem. `at_swap` is called when the new copy is about to move to its place, and
-# `before_command` when it is there. Without `atomic` the file system cannot swap two directories.
+# Here the instance is a process too, because that is what install.py and serve.sh look for. It has the environment of the
+# qs that started it. A zombie has no command line.
+PROCESS = """
+process = root / "process"
+if arguments == ["--version"]:
+    sys.exit()
+def lives():
+    try:
+        return bool(pathlib.Path("/proc", process.read_text(), "cmdline").read_bytes())
+    except OSError:
+        return False
+if not lives():
+    (root / "instance").unlink(missing_ok=True)
+if "kill" in arguments and lives() and not (root / "odd").exists() and not (root / "frozen").exists():
+    os.kill(int(process.read_text()), signal.SIGTERM)
+if "ipc" not in arguments and "kill" not in arguments:
+    import subprocess
+    code = "import signal, time; " + "signal.signal(signal.SIGTERM, signal.SIG_IGN); " * (root / "stubborn").exists() + "time.sleep(60)"
+    process.write_text(str(subprocess.Popen([sys.executable, "-E", "-c", code], start_new_session=True, cwd="/",
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid))
+"""
+# Runs install.py with a problem: `at` maps the name of a function in it to what happens instead of calling it.
 INSTALL_WITH = """
-import os, sys
+import os, signal, sys
 sys.path.insert(0, os.environ["PROGRAM"])
 import install
-nothing = at_swap = before_command = lambda: None
-atomic = True
-{problem}
-real_exchange, real_rename, real_write = install.exchange, install.Path.rename, install.write_command
-def exchange(first, second):
-    if not atomic:
-        return False
-    at_swap()
-    return real_exchange(first, second)
-def rename(path, target):
-    if path.name == "new" and target.name == "app":
-        at_swap()
-    return real_rename(path, target)
-def write_command(text):
-    global before_command
-    now, before_command = before_command, nothing
-    now()
-    return real_write(text)
-def fail():
+def fail(*_, **__):
     raise OSError("no such luck")
-install.exchange, install.Path.rename, install.write_command = exchange, rename, write_command
-install.main(["--install"])
+def end(*_, **__):
+    os._exit(9)
+def tell(number):
+    return lambda *_, **__: os.kill(os.getpid(), number)
+{problem}
+sys.exit(install.main(["--install"]))
 """
 RECORD = '#!/bin/sh\nenv -0 > "$RECORD/$$.new"\nmv "$RECORD/$$.new" "$RECORD/${0##*/}"\n'
 START_BOTH = """
@@ -78,6 +84,27 @@ class BundleTestCase(unittest.TestCase):
         self.environment = {"PATH": f"{self.root / 'bin'}:/usr/bin:/bin", "HOME": str(self.home), "LC_ALL": "C.UTF-8",
                             "XDG_RUNTIME_DIR": str(self.runtime), "FAKE_QS": str(self.fake)}
         self.bundle = self.build("mounted")
+        self.addCleanup(self.end_process)
+
+    def process(self):
+        """Return the process of the instance that was started last."""
+        return int((self.fake / "process").read_text())
+
+    def end_process(self):
+        if (self.fake / "process").exists() and self.lives(self.process()):
+            os.kill(self.process(), signal.SIGKILL)
+
+    @staticmethod
+    def lives(process):
+        try:
+            return bool(Path(f"/proc/{process}/cmdline").read_bytes())
+        except OSError:
+            return False
+
+    @staticmethod
+    def variable(process, name):
+        entries = Path(f"/proc/{process}/environ").read_bytes().decode().split("\0")
+        return dict(entry.split("=", 1) for entry in entries if entry)[name]
 
     def build(self, name):
         """Lay out a bundle as build-appimage.sh does, with fakes for the programs."""
@@ -90,7 +117,7 @@ class BundleTestCase(unittest.TestCase):
             shutil.copy(PROJECT / "packaging" / file, program)
         shutil.copy(PROJECT / "packaging/AppRun", bundle)
         # The fake qs records the arguments; -E for the same reason as above.
-        write_executable(bundle / "usr/bin/qs", FAKE_QS.replace(" -B\n", " -BE\n", 1))
+        write_executable(bundle / "usr/bin/qs", FAKE_QS.replace(" -B\n", " -BE\n", 1).replace("with open", PROCESS + "with open", 1))
         write_executable(bundle / "usr/bin/python3", PYTHON)
         write_executable(bundle / "usr/bin/gio-launch-desktop", '#!/bin/sh\nexec "$@"\n')
         return bundle
@@ -219,6 +246,14 @@ class InstanceTest(BundleTestCase):
         self.assertTrue((self.served / "quickshell/launcher/shell.qml").is_file())
         self.assertEqual([path.name for path in self.runtime.glob("quickshell-launcher-app*")], [self.served.name])
 
+    def test_a_start_ends_an_instance_that_answers_nobody_before_it_takes_its_files(self):
+        self.succeed("start")
+        first = self.process()
+        (self.fake / "instance").unlink()  # From here on qs knows nothing of it.
+        self.succeed("start", program=self.build("another mount") / "AppRun")
+        self.assertFalse(self.lives(first))
+        self.assertTrue(self.lives(self.process()))
+
     def test_stop_and_status_before_the_first_start(self):
         self.assertEqual(self.run_bundle("status"), (1, "stopped\n", ""))
         self.succeed("stop")
@@ -249,293 +284,304 @@ class InstanceTest(BundleTestCase):
 
 
 class InstallTest(BundleTestCase):
+    def installed(self):
+        """Return the directories of the copies and the one that is installed."""
+        names = sorted(path.name for path in self.data.iterdir() if path.name != "app") if self.data.exists() else []
+        return names, os.readlink(self.data / "app") if (self.data / "app").is_symlink() else None
+
+    def assert_only(self, copy=None):
+        """Check that one copy is there, this one if it is given, that it is installed and that the command works."""
+        names, current = self.installed()
+        self.assertEqual(names, [copy or current])
+        self.assertEqual(current, copy or current)
+        self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
+
+    def install_first(self, start=True):
+        """Install, start the launcher, and return the name of the copy."""
+        self.succeed("--install")
+        if start:
+            self.succeed("start", program=self.command)
+        return self.installed()[1]
+
+    def assert_runs_from(self, copy):
+        self.assertTrue(self.lives(self.process()))
+        self.assertEqual(self.variable(self.process(), "APPDIR"), str(self.data / copy))
+        self.succeed("status", program=self.command)
+
+    def install_with(self, problem):
+        """Run an installation that meets this problem."""
+        program = self.bundle / "usr/share/quickshell-launcher"
+        done = subprocess.run([sys.executable, "-B", "-c", INSTALL_WITH.format(problem=problem)], cwd=self.root,
+                              env={**self.environment, "PROGRAM": str(program), "APPDIR": str(self.bundle),
+                                   "QUICKSHELL_LAUNCHER_SERVED": str(self.served)},
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return done.returncode, done.stderr
+
+    def refuse(self, *arguments, **options):
+        status, output, errors = self.run_bundle(*arguments, **options)
+        self.assertEqual((status, output), (1, ""), errors)
+        return errors
+
     def test_install_use_and_uninstall(self):
         self.assertIn(__version__, self.succeed("--install"))
         shutil.rmtree(self.bundle)  # From here on only the unpacked copy can answer.
-        self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
+        self.assert_only()
         self.succeed("toggle", program=self.command)
         self.assertEqual((self.fake / "instance").read_text(), "open")
         write_text(self.home / ".local/state/quickshell-launcher/history", "kept")
         self.succeed("--uninstall", program=self.command)
-        self.assertFalse((self.fake / "instance").exists())
+        self.assertFalse(self.lives(self.process()))
         self.assertFalse(self.command.exists() or self.data.exists())
         self.assertTrue((self.home / ".local/state/quickshell-launcher/history").exists())
-        self.assertEqual(self.run_bundle("--uninstall", program=self.build("again") / "AppRun")[0], 1)
+        self.assertIn("no installation", self.refuse("--uninstall", program=self.build("again") / "AppRun"))
 
-    def test_an_update_replaces_the_files_and_restarts_a_running_launcher(self):
-        self.succeed("--install")
-        write_text(self.data / "app/left-over", "")
+    def test_an_update_restarts_only_a_running_launcher(self):
+        first = self.install_first(start=False)
         self.assertNotIn("started again", self.succeed("--install"))
-        self.assertFalse((self.data / "app/left-over").exists())
+        second = self.installed()[1]
+        self.assertNotEqual(second, first)
+        self.assert_only(second)
         self.succeed("start", program=self.command)
+        old = self.process()
         self.assertIn("started again", self.succeed("--install"))
-        self.assertEqual((self.fake / "instance").read_text(), "closed")
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+        self.assert_only()
+        self.assertFalse(self.lives(old))
+        self.assert_runs_from(self.installed()[1])
 
-    def test_what_an_interrupted_update_left_is_removed(self):
-        write_text(self.data / ".app-old/.quickshell-launcher", MARKER)
-        write_text(self.data / ".app-old/new/file", "")
-        write_text(self.data / ".app-foreign/file", "")
+    def test_the_installed_copy_installs_itself_again(self):
+        first = self.install_first()
+        self.command.write_text("#!/bin/sh\n" + MARKER)
+        self.succeed("--install", program=self.data / "app/AppRun")
+        self.assert_only(first)
+        self.assert_runs_from(first)
+
+    def test_an_update_that_fails_or_is_cut_off_changes_nothing(self):
+        first = self.install_first()
+        for step in ("shutil.copytree", "control", "start_from", "write_command", "os.sync", "switch"):
+            for what in ("fail", "end"):
+                with self.subTest(step, what=what):
+                    status, errors = self.install_with(f"install.{step} = {what}")
+                    self.assertEqual(status, 9 if what == "end" else 1, errors)
+                    self.assertEqual("no such luck" in errors, what == "fail", errors)
+                    self.assertEqual(self.installed()[1], first)
+                    self.succeed("start", program=self.command)
+                    if what == "fail":
+                        self.assert_only(first)
+                        self.assert_runs_from(first)
         self.succeed("--install")
-        self.assertEqual({path.name for path in self.data.iterdir()}, {"app", ".app-foreign"})
-
-    def install_with(self, problem):
-        """Run an update that meets this problem."""
-        program = self.bundle / "usr/share/quickshell-launcher"
-        return subprocess.run([sys.executable, "-B", "-c", INSTALL_WITH.format(problem=problem)], cwd=self.root,
-                              env={**self.environment, "PROGRAM": str(program), "APPDIR": str(self.bundle),
-                                   "QUICKSHELL_LAUNCHER_SERVED": str(self.served)},
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
-
-    def play_instance(self):
-        """Run a process with the marks of a launcher, which the fake qs knows nothing of."""
-        instance = subprocess.Popen(["sleep", "60"], env={"PATH": "/usr/bin:/bin", "QUICKSHELL_LAUNCHER_START": "1",
-                                                           "QUICKSHELL_LAUNCHER_SERVED": str(self.served)})
-        self.addCleanup(instance.wait, 10)
-        self.addCleanup(instance.kill)
-        wait_until(lambda: b"SERVED" in Path(f"/proc/{instance.pid}/environ").read_bytes(), message="no instance")
-        return instance
-
-    def installed_before(self):
-        self.succeed("--install")
-        write_text(self.data / "app/before", "")
-
-    def assert_old_installation(self):
-        self.assertTrue((self.data / "app/before").exists())
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
-        self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
-
-    def test_a_failed_update_keeps_the_old_installation(self):
-        self.installed_before()
-        done = self.install_with("atomic = False; at_swap = lambda: fail()")
-        self.assertIn("no such luck", done.stderr)
-        self.assert_old_installation()
-
-    def test_an_old_installation_that_only_staging_holds_is_recovered(self):
-        self.installed_before()
-        self.assertEqual(self.install_with("atomic = False; at_swap = lambda: os._exit(9)").returncode, 9)
-        self.assertFalse((self.data / "app").exists())
-        # The next update fails too, so what is there afterwards is the recovered copy.
-        self.install_with("atomic = False; at_swap = lambda: fail()")
-        self.assert_old_installation()
-
-    def test_removal_after_an_interrupted_update_leaves_nothing(self):
-        self.installed_before()
-        self.assertEqual(self.install_with("atomic = False; at_swap = lambda: os._exit(9)").returncode, 9)
-        self.succeed("--uninstall")
-        self.assertFalse(self.command.exists() or self.data.exists())
-
-    def test_an_update_that_fails_after_the_swap_is_undone(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        for atomic in (True, False):
-            with self.subTest(atomic=atomic):
-                done = self.install_with(f"atomic = {atomic}; before_command = lambda: fail()")
-                self.assertIn("no such luck", done.stderr)
-                self.assertIn("what was there before is back. ", done.stderr)
-                self.assert_old_installation()
-                self.assertEqual((self.fake / "instance").read_text(), "closed")  # Started again.
-
-    def test_an_update_whose_launcher_does_not_start_is_undone(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        shutil.rmtree(self.bundle / "usr/share/quickshell-launcher/quickshell")
-        status, _, errors = self.run_bundle("--install")
-        self.assertEqual(status, 1)
-        self.assertIn("The new version did not start", errors)
-        self.assertNotIn("does not run now", errors)
-        self.assert_old_installation()
-        self.assertEqual((self.fake / "instance").read_text(), "closed")
+        self.assert_only()
 
     def test_a_first_installation_that_fails_leaves_nothing(self):
-        self.assertIn("no such luck", self.install_with("before_command = lambda: fail()").stderr)
-        self.assertFalse(self.command.exists() or self.data.exists())
+        for step in ("shutil.copytree", "write_command", "switch"):
+            with self.subTest(step):
+                self.assertIn("no such luck", self.install_with(f"install.{step} = fail")[1])
+                self.assertFalse(self.command.exists() or self.data.exists())
 
-    def test_the_command_works_after_an_update_that_was_cut_off(self):
-        self.installed_before()
-        for when in ("at_swap", "before_command"):
-            with self.subTest(when):
-                self.assertEqual(self.install_with(f"{when} = lambda: os._exit(9)").returncode, 9)
-                self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
-        self.succeed("--install")
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+    def test_a_first_installation_that_was_cut_off_can_be_repeated_and_removed(self):
+        for step in ("shutil.copytree", "write_command", "switch", "remove_unused"):
+            for option in ("--install", "--uninstall"):
+                with self.subTest(step, option=option):
+                    self.assertEqual(self.install_with(f"install.{step} = end")[0], 9)
+                    self.succeed(option)
+                    if option == "--install":
+                        self.assert_only()
+                        self.succeed("--uninstall")
+                    self.assertFalse(self.command.exists() or self.data.exists())
 
-    def test_an_undo_that_is_cut_off_keeps_a_working_command(self):
-        self.installed_before()
-        # The first swap is the update, the second one its undoing.
-        for swap in (1, 2):
-            with self.subTest(swap=swap):
-                self.install_with(f"""before_command = lambda: fail()
-swap, count = install.exchange, [0]
-def swap_and_end(first, second):
-    done = swap(first, second)
-    count[0] += 1
-    if count[0] == {swap}:
-        os._exit(9)
-    return done
-install.exchange = swap_and_end""")
-                self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
-        self.succeed("--install")
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+    def test_a_removal_that_was_cut_off_can_be_finished(self):
+        self.install_first(start=False)
+        copy = self.data / self.installed()[1]
+        self.command.unlink()
+        (self.data / "app").unlink()
+        copy.rename(self.data / copy.name.replace("app-", "gone-"))
+        self.succeed("--uninstall")
+        self.assertFalse(self.data.exists())
 
-    def test_a_closed_terminal_undoes_the_update(self):
-        self.installed_before()
-        for atomic in (True, False):
-            for name in ("SIGHUP", "SIGTERM", "SIGINT"):
-                with self.subTest(name, atomic=atomic):
-                    done = self.install_with(f"import signal; atomic = {atomic}; "
-                                             f"before_command = lambda: os.kill(os.getpid(), signal.{name})")
-                    self.assertIn("It was interrupted", done.stderr)
-                    self.assert_old_installation()
+    def test_a_closed_terminal_changes_nothing(self):
+        first = self.install_first()
+        old = self.process()
+        for name in ("SIGHUP", "SIGTERM", "SIGINT"):
+            with self.subTest(name):
+                status, errors = self.install_with(f"install.shutil.copytree = tell(signal.{name})")
+                self.assertNotEqual(status, 0)
+                self.assert_only(first)
+                self.assertTrue(self.lives(old), errors)
 
-    CONTROL = """
-real_control, starts = install.control, []
-def control(app, command, lock):
-    answer = real_control(app, command, lock)
-    if command == "start":
-        starts.append(app)
-        if len(starts) == 1:
-            {then}
-    return answer
-install.control = control"""
+    def test_a_closed_terminal_during_the_restart_does_not_stop_the_update(self):
+        first = self.install_first()
+        for name in ("SIGHUP", "SIGTERM", "SIGINT"):
+            with self.subTest(name):
+                self.assertEqual(self.install_with(f"""real = install.start_from
+def start_from(copy):
+    tell(signal.{name})()
+    real(copy)
+install.start_from = start_from"""), (0, ""))
+                self.assert_only()
+                self.assertNotEqual(self.installed()[1], first)
+                self.assert_runs_from(self.installed()[1])
 
-    def test_a_signal_during_the_restart_does_not_mix_two_versions(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        done = self.install_with("import signal" + self.CONTROL.format(then="os.kill(os.getpid(), signal.SIGTERM)"))
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertFalse((self.data / "app/before").exists())
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
-        self.succeed("status", program=self.command)
+    def test_a_new_version_that_does_not_run_here_replaces_nothing(self):
+        first = self.install_first()
+        old = self.process()
+        good = (self.bundle / "usr/bin/qs").read_text()
+        for status in (1, 126, 127, 139):
+            with self.subTest(qs=status):
+                write_executable(self.bundle / "usr/bin/qs", f"#!/bin/sh\nexit {status}\n")
+                self.assertIn("does not work here", self.refuse("--install"))
+        write_executable(self.bundle / "usr/bin/qs", good)
+        write_text(self.bundle / "usr/share/quickshell-launcher/backend/helper.py", "import no_such_module\n")
+        self.assertIn("no_such_module", self.refuse("--install"))
+        self.assert_only(first)
+        self.assertTrue(self.lives(old))  # It was not even interrupted.
 
-    def test_a_new_launcher_that_runs_is_stopped_before_the_update_is_undone(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        done = self.install_with(self.CONTROL.format(then='return 1, "", "odd"'))
-        self.assertIn("The new version did not start. odd", done.stderr)
-        self.assert_old_installation()
-        calls = [json.loads(line)["arguments"] for line in (self.fake / "calls").read_text().splitlines()]
-        kinds = [next(kind for kind in ("kill", "ipc", "-n") if kind in call) for call in calls]
-        last = [kind for kind in kinds if kind != "ipc"]
-        self.assertEqual(last[-3:], ["kill", "kill", "-n"])  # The second one found no instance any more.
-        self.succeed("status", program=self.command)
+    def test_a_new_version_that_does_not_start_brings_the_old_launcher_back(self):
+        first = self.install_first()
+        launcher = self.bundle / "usr/share/quickshell-launcher/bin/quickshell-launcher"
+        launcher.write_text(re.sub(r"(?m)^HELPER_SECONDS=\d+", "HELPER_SECONDS=2", launcher.read_text()))
+        serve = self.bundle / "usr/share/quickshell-launcher/serve.sh"
+        works = serve.read_text()
+        # Without an instance, with one whose helper never answers, and with one that ignores the end signal.
+        for name, extra in (("nothing", "fail 'no such luck'\n"), ("helpless", 'touch "$FAKE_QS/helpless"\n'),
+                            ("stubborn", 'touch "$FAKE_QS/helpless" "$FAKE_QS/stubborn"\n')):
+            with self.subTest(name):
+                serve.write_text(extra + works)
+                # The old version has none of these problems.
+                old = self.data / first / "usr/share/quickshell-launcher/serve.sh"
+                old.write_text('rm -f "$FAKE_QS/helpless" "$FAKE_QS/stubborn"\n' + works)
+                errors = self.refuse("--install")
+                self.assertIn("The new version did not start", errors)
+                self.assertNotIn("does not run now", errors)
+                self.assert_only(first)
+                self.assert_runs_from(first)
 
-    def test_a_new_launcher_that_does_not_stop_keeps_its_files(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        # The process comes with the new launcher, because the old one has to stop before.
-        then = 'subprocess.Popen(["sleep", "30"], env=marks, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); (install.Path(os.environ["FAKE_QS"]) / "odd").write_text("1 qs says no"); return 1, "", "odd"'
-        marks = ("import subprocess; marks = {'PATH': '/usr/bin:/bin', 'QUICKSHELL_LAUNCHER_START': '1', "
-                 "'QUICKSHELL_LAUNCHER_SERVED': os.environ['QUICKSHELL_LAUNCHER_SERVED']}")
-        self.assertIn("could not be undone", self.install_with(marks + self.CONTROL.format(then=then)).stderr)
-        self.assertFalse((self.data / "app/before").exists())
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+    def test_an_old_launcher_that_starts_in_between_is_replaced(self):
+        self.install_first()
+        status, errors = self.install_with("""import subprocess
+real, calls = install.control, []
+def control(copy, command, *seconds):
+    if command == "start" and not calls:
+        calls.append(real(install.data_folder() / "app", "start"))
+    return real(copy, command, *seconds)
+install.control = control""")
+        self.assertEqual((status, errors), (0, ""))
+        self.assert_only()
+        self.assert_runs_from(self.installed()[1])
 
-    def test_a_first_installation_that_was_cut_off_stays_usable(self):
-        cut = "write = install.write_command; install.write_command = lambda text: (write(text), os._exit(9))"
-        self.assertEqual(self.install_with(cut).returncode, 9)
-        self.succeed("--version", program=self.command)
-        self.assertIn("no such luck", self.install_with("before_command = lambda: fail()").stderr)
-        self.succeed("--version", program=self.command)
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+    def test_a_copy_stays_while_a_launcher_runs_from_it(self):
+        first = self.install_first()
+        old = self.process()
+        other = self.root / "other session"
+        other.mkdir()
+        # The update belongs to another session and leaves the launcher of this one alone.
+        self.assertNotIn("started again", self.succeed("--install", XDG_RUNTIME_DIR=str(other)))
+        self.assertTrue(self.lives(old))
+        names, current = self.installed()
+        self.assertEqual(set(names), {first, current})
+        self.assertNotEqual(current, first)
+        self.assertTrue((self.data / first / "AppRun").exists())
+        # Without a session it is the same.
+        self.succeed("--install", XDG_RUNTIME_DIR="")
+        self.assertIn(first, self.installed()[0])
+        self.assertIn("started again", self.succeed("--install"))
+        self.assert_only()
 
-    def test_the_old_copy_stays_until_the_new_one_has_proven_itself(self):
-        self.installed_before()
-        self.assertEqual(self.install_with("before_command = lambda: os._exit(9)").returncode, 9)
-        self.assertFalse((self.data / "app/before").exists())
-        self.install_with("before_command = lambda: fail()")
-        self.assert_old_installation()
+    def test_a_removal_ends_the_launchers_of_all_sessions(self):
+        for runtime in ("other", ""):
+            with self.subTest(runtime):
+                self.install_first()
+                other = self.root / runtime if runtime else ""
+                if other:
+                    other.mkdir()
+                self.succeed("--uninstall", XDG_RUNTIME_DIR=str(other))
+                self.assertFalse(self.lives(self.process()) or self.data.exists() or self.command.exists())
 
-    def test_the_command_finds_the_old_copy_between_two_renames(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        self.assertEqual(self.install_with("atomic = False; at_swap = lambda: os._exit(9)").returncode, 9)
-        self.assertFalse((self.data / "app").exists())
-        self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
-        self.succeed("start", program=self.command)
-        self.succeed("--uninstall", program=self.command)
-        self.assertFalse(self.command.exists() or self.data.exists() or (self.fake / "instance").exists())
-
-    def test_a_command_without_any_copy_says_so(self):
-        self.succeed("--install")
-        shutil.rmtree(self.data / "app")
-        self.assertEqual(self.run_bundle("toggle", program=self.command)[0], 1)
-        self.assertIn("install the AppImage again", self.run_bundle("toggle", program=self.command)[2])
-
-    def test_a_process_that_qs_has_forgotten_prevents_changes(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        self.play_instance()
+    def check_a_launcher_that(self, problem):
+        """Replace and remove a launcher that qs cannot end or that ignores the signal to end."""
         for option in ("--install", "--uninstall"):
             with self.subTest(option):
-                status, _, errors = self.run_bundle(option)
-                self.assertEqual(status, 1)
-                self.assertIn("process of the running launcher does not end", errors)
-                self.assertTrue((self.data / "app/before").exists() and self.command.exists())
+                if problem == "stubborn":
+                    write_text(self.fake / problem, "")
+                self.install_first()
+                old = self.process()
+                write_text(self.fake / problem, "1 qs says no")
+                self.succeed(option)
+                self.assertFalse(self.lives(old))
+                (self.fake / problem).unlink(missing_ok=True)
 
-    def test_no_launcher_starts_during_the_swap(self):
-        self.installed_before()
-        problem = ("import subprocess; before_command = lambda: print(subprocess.run(['flock', '-n', "
-                   "os.environ['XDG_RUNTIME_DIR'] + '/quickshell-launcher.lock', 'true']).returncode)")
-        done = self.install_with(problem)
-        self.assertEqual((done.returncode, done.stdout.splitlines()[0]), (0, "1"), done.stderr)
+    def test_a_launcher_that_qs_cannot_end(self):
+        self.check_a_launcher_that("frozen")
 
-    def test_the_launcher_takes_the_lock_over_at_any_number(self):
-        path = self.runtime / "quickshell-launcher.lock"
-        for number in (4, 9, 10, 12):
-            with self.subTest(number):
-                script = f'exec {number}>"$1"; flock -n {number} || exit 3; QUICKSHELL_LAUNCHER_LOCK={number} exec "$2" "$3"'
-                for command in ("start", "stop"):
-                    done = subprocess.run(["bash", "-c", script, "-", path, self.bundle / "AppRun", command], cwd=self.root,
-                                          env=self.environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
-                    self.assertEqual((done.returncode, done.stderr), (0, ""), command)
-        # What is no open lock file is ignored.
-        for wrong in ("77", "1", "x"):
-            self.succeed("start", QUICKSHELL_LAUNCHER_LOCK=wrong)
+    def test_a_launcher_that_qs_gives_an_odd_answer_about(self):
+        self.check_a_launcher_that("odd")
 
-    def test_the_installed_copy_stops_its_own_launcher(self):
-        self.succeed("--install")
-        self.succeed("start", program=self.command)
-        write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 127\n")
-        status, _, errors = self.run_bundle("--install")
-        # The new copy cannot start, so the old one is back and runs.
-        self.assertEqual(status, 1)
-        self.assertIn("The new version did not start", errors)
-        self.assertEqual((self.fake / "instance").read_text(), "closed")
-        self.succeed("status", program=self.command)
+    def test_a_launcher_that_ignores_the_signal_to_end(self):
+        self.check_a_launcher_that("stubborn")
 
-    def test_a_launcher_that_no_qs_can_reach_prevents_changes(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        self.play_instance()
-        for bundle in (self.bundle, self.data / "app"):
-            write_executable(bundle / "usr/bin/qs", "#!/bin/sh\nexit 127\n")
+    def check_damage(self, damage):
+        """Repair and remove an installation whose copy was damaged while the launcher ran."""
         for option in ("--install", "--uninstall"):
-            for variables in ({}, {"XDG_RUNTIME_DIR": ""}):
-                with self.subTest(option, **variables):
-                    status, _, errors = self.run_bundle(option, **variables)
-                    self.assertEqual(status, 1)
-                    self.assertIn("cannot be stopped from here", errors)
-                    self.assertTrue((self.data / "app/before").exists() and self.command.exists())
+            with self.subTest(option):
+                damage(self.data / self.install_first())
+                (self.fake / "instance").unlink()  # So the command has to start it.
+                self.refuse("toggle", program=self.command)
+                self.succeed(option)
+                if option == "--install":
+                    self.assert_only()
+        self.assertFalse(self.data.exists() or self.command.exists())
+
+    def test_an_apprun_that_is_not_executable(self):
+        self.check_damage(lambda copy: (copy / "AppRun").chmod(0o644))
+
+    def test_a_qs_that_does_not_run(self):
+        self.check_damage(lambda copy: write_executable(copy / "usr/bin/qs", "#!/bin/sh\nexit 126\n"))
+
+    def test_a_copy_that_is_gone(self):
+        self.check_damage(shutil.rmtree)
+
+    def test_a_command_without_its_copy_says_so(self):
+        shutil.rmtree(self.data / self.install_first(start=False))
+        self.assertIn("install the AppImage again", self.refuse("toggle", program=self.command))
+
+    def test_a_launcher_that_cannot_be_ended_prevents_changes(self):
+        first = self.install_first()
+        for option, call in (("--install", "main"), ("--uninstall", "main")):
+            with self.subTest(option):
+                status, errors = self.install_with(f"""install.END_SECONDS = 0.2
+install.os.kill = lambda *_: None
+main = install.main
+install.main = lambda _: main(["{option}"])
+_ = install.InstallError
+try:
+    install.main([])
+except install.InstallError as error:
+    sys.exit(str(error))""")
+                self.assertEqual(status, 1)
+                self.assertIn("Nothing was changed. The running launcher does not end", errors)
+                self.assert_only(first)
+                self.assert_runs_from(first)
+
+    def test_a_check_that_hangs_ends_with_all_its_processes(self):
+        write_executable(self.bundle / "usr/bin/qs", '#!/bin/sh\ntrap "" TERM\necho $$ > "$FAKE_QS/hanging"\nsleep 50\n')
+        errors = self.install_with("install.CHECK_SECONDS = 2")[1]
+        self.assertIn("did not end within 2 s", errors)
+        wait_until(lambda: not self.lives((self.fake / "hanging").read_text().strip()), message="qs still runs")
+        self.assertFalse(self.data.exists())
 
     def test_two_installations_do_not_disturb_each_other(self):
         program = self.bundle / "usr/share/quickshell-launcher/install.py"
         program.write_text(re.sub(r"(?m)^LOCK_SECONDS = \d+", "LOCK_SECONDS = 1", program.read_text()))
-        write_text(self.data / ".app-busy/.quickshell-launcher", MARKER)
-        write_text(self.data / ".app-busy/new/file", "")
+        write_text(self.data / "app-busy/.quickshell-launcher", MARKER)
         other = os.open(self.data, os.O_RDONLY)
         try:
             fcntl.flock(other, fcntl.LOCK_EX)
             for option in ("--install", "--uninstall"):
                 with self.subTest(option):
-                    status, _, errors = self.run_bundle(option)
-                    self.assertEqual(status, 1)
-                    self.assertIn("another installation or removal does not end", errors)
-                    self.assertTrue((self.data / ".app-busy/new/file").exists())
+                    self.assertIn("another installation or removal does not end", self.refuse(option))
+                    self.assertTrue((self.data / "app-busy").exists())
         finally:
             os.close(other)
         self.succeed("--install")
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+        self.assert_only()
 
     def test_installations_at_the_same_time_all_succeed(self):
         calls = [subprocess.Popen([self.bundle / "AppRun", "--install"], env=self.environment, cwd=self.root,
@@ -544,12 +590,12 @@ install.control = control"""
         for call in calls:
             errors = call.communicate(timeout=60)[1]
             self.assertEqual((call.returncode, errors), (0, ""))
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+        self.assert_only()
 
     def test_a_marker_that_proves_nothing_protects_a_directory(self):
         elsewhere = self.root / "elsewhere"
         write_text(elsewhere, MARKER)
-        for folder in (self.data / "app", self.data / ".app-foreign"):
+        for folder in (self.data / "app", self.data / "app-foreign", self.data / "gone-foreign"):
             marker = folder / ".quickshell-launcher"
             for name, make in (("symlink", lambda: marker.symlink_to(elsewhere)),
                                ("other text", lambda: marker.write_text("of somebody else"))):
@@ -561,121 +607,26 @@ install.control = control"""
                         self.assertTrue((folder / "file").exists(), option)
                 shutil.rmtree(self.data, ignore_errors=True)
 
-    def test_a_command_that_is_a_symlink_is_not_ours(self):
-        target = self.root / "elsewhere"
-        write_text(target, "#!/bin/sh\n" + MARKER)
-        self.command.parent.mkdir(parents=True)
-        self.command.symlink_to(target)
-        for option in ("--install", "--uninstall"):
-            self.assertIn("belongs to something else", self.run_bundle(option)[2])
-        self.assertTrue(self.command.is_symlink() and target.exists())
-
     def test_files_of_others_are_not_touched(self):
         for path in (self.command, self.data / "app/file"):
             with self.subTest(path.name):
                 write_text(path, "of somebody else")
                 for option in ("--install", "--uninstall"):
-                    status, _, errors = self.run_bundle(option)
-                    self.assertEqual(status, 1)
-                    self.assertIn("belongs to something else", errors)
+                    self.assertIn("belongs to something else", self.refuse(option))
                 self.assertEqual(path.read_text(), "of somebody else")
                 path.unlink()
 
-    def test_a_launcher_that_does_not_stop_prevents_the_update(self):
-        self.succeed("--install")
-        self.succeed("start", program=self.command)
-        self.play_instance()
-        write_text(self.data / "app/old", "")
-        write_text(self.fake / "odd", "1 qs says no")
-        status, _, errors = self.run_bundle("--install")
-        self.assertEqual(status, 1)
-        self.assertIn("Nothing was changed", errors)
-        self.assertTrue((self.data / "app/old").exists())
-        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
-
-    def test_a_launcher_that_does_not_answer_is_ended_first(self):
-        self.succeed("--install")
-        self.succeed("start", program=self.command)
-        write_text(self.fake / "hang", "")
-        self.assertIn("started again", self.succeed("--install"))
-        write_text(self.fake / "hang", "")
-        self.succeed("--uninstall")
-        self.assertFalse((self.fake / "instance").exists())
-
-    def test_a_launcher_that_neither_answers_nor_stops_prevents_changes(self):
-        self.succeed("--install")
-        self.succeed("start", program=self.command)
-        self.play_instance()
-        write_text(self.data / "app/old", "")
-        for name in ("hang", "frozen"):
-            write_text(self.fake / name, "")
-        for option in ("--install", "--uninstall"):
-            with self.subTest(option):
-                status, _, errors = self.run_bundle(option)
-                self.assertEqual(status, 1)
-                self.assertIn("Nothing was changed", errors)
-                self.assertTrue((self.data / "app/old").exists() and self.command.exists())
-
-    def test_a_launcher_that_still_loads_is_ended_first(self):
-        self.succeed("--install")
-        self.succeed("start", program=self.command)
-        write_text(self.fake / "loading", "")
-        self.succeed("--uninstall")
-        self.assertFalse((self.fake / "loading").exists())
-
-    def test_a_new_qs_that_always_fails_brings_the_old_launcher_back(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)
-        for status in (1, 126, 139):
-            with self.subTest(status):
-                write_executable(self.bundle / "usr/bin/qs", f"#!/bin/sh\nexit {status}\n")
-                self.assertIn("The new version did not start", self.run_bundle("--install")[2])
-                self.assert_old_installation()
-                self.succeed("status", program=self.command)
-
-    def test_a_launcher_that_ends_without_a_confirmation_counts_as_running(self):
-        self.installed_before()
-        self.succeed("start", program=self.command)  # `stop` does nothing before the first start.
-        write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 126\n")
-        old = self.data / "app/usr/bin/qs"
-        works = old.read_text()
-        # Seen by its qs, or only by its process; both end when they are told to, but qs reports an error.
-        for seen in ("running", "stopped"):
-            with self.subTest(status=seen):
-                instance = self.play_instance()
-                write_executable(old, f'''#!/bin/sh
-case "$*" in
-    *kill*) kill {instance.pid} 2>/dev/null; echo "an error"; exit 1 ;;
-    *ipc*) [ {seen} = running ] && kill -0 {instance.pid} 2>/dev/null && echo closed; exit 0 ;;
-esac
-touch "$FAKE_QS/started"
-exit 1
-''')
-                reaper = threading.Thread(target=instance.wait)
-                reaper.start()
-                status, output, errors = self.run_bundle("--install")
-                reaper.join(10)
-                self.assertEqual((status, output), (1, ""))
-                self.assertIn("The new version did not start", errors)
-                self.assertTrue((self.data / "app/before").exists())
-                self.assertTrue((self.fake / "started").exists())  # The old one was asked to start again.
-                (self.fake / "started").unlink()
-        write_executable(old, works)
-        self.assert_old_installation()
-
-    def test_an_installation_whose_qs_always_fails_is_removable(self):
-        write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 126\n")
-        self.succeed("--install")
-        self.assertEqual(self.run_bundle("start", program=self.command)[0], 1)
-        self.succeed("--uninstall")
-        self.assertFalse(self.command.exists() or self.data.exists())
-
-    def test_an_installation_whose_qs_cannot_run_is_removable(self):
-        write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 127\n")
-        self.succeed("--install")
-        self.assertEqual(self.run_bundle("start", program=self.command)[0], 1)
-        self.succeed("--uninstall")
-        self.assertFalse(self.command.exists() or self.data.exists())
+    def test_symlinks_of_others_are_not_touched(self):
+        target = self.root / "elsewhere"
+        write_text(target, "#!/bin/sh\n" + MARKER)
+        for link in (self.command, self.data / "app"):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
+            with self.subTest(link.name):
+                for option in ("--install", "--uninstall"):
+                    self.assertIn("belongs to something else", self.refuse(option))
+                self.assertTrue(link.is_symlink() and target.exists())
+            link.unlink()
 
 
 class RuntimeSourcesTest(unittest.TestCase):

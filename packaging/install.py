@@ -1,11 +1,15 @@
-"""--install, --uninstall and --version of the AppImage: one unpacked copy and one command, for one user."""
+"""--install, --uninstall and --version of the AppImage: one unpacked copy and one command, for one user.
+
+Every copy has a directory of its own, `app-<random>`, which is complete before anything uses it and never changes
+afterwards. The symlink `app` says which one is installed. Moving it is the one step that installs a version, so an
+installation that fails or is cut off before leaves the old version as it was. A launcher keeps the copy it runs from.
+"""
 
 from contextlib import contextmanager
-import ctypes
-import errno
 import fcntl
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -24,13 +28,11 @@ MARKER = "# Managed by Quickshell Launcher\n"
 SHELL_MARKER = "#!/bin/sh\n" + MARKER
 # This file in a directory says that the whole directory may be removed.
 FOLDER_MARKER = ".quickshell-launcher"
-# This file in a staging directory has the inode of the new copy, from before the swap until the new copy runs.
-PENDING = "pending"
-CONTROL_SECONDS = 40  # Longer than the limits inside bin/quickshell-launcher together.
+CONTROL_SECONDS = 60  # Longer than the limits inside bin/quickshell-launcher together.
+CHECK_SECONDS = 20
 LOCK_SECONDS = 60
-END_SECONDS = 5
-RENAME_EXCHANGE = 2  # From linux/fs.h, for renameat2.
-AT_FDCWD = -100
+KILL_SECONDS = 3  # Longer than the helper takes to save its histories.
+END_SECONDS = 6
 
 
 class InstallError(RuntimeError):
@@ -39,7 +41,7 @@ class InstallError(RuntimeError):
 
 def data_folder():
     value = Path(os.environ.get("XDG_DATA_HOME", ""))
-    return (value if value.is_absolute() else Path.home() / ".local/share") / "quickshell-launcher"
+    return ((value if value.is_absolute() else Path.home() / ".local/share") / "quickshell-launcher").resolve()
 
 
 def command_path():
@@ -48,6 +50,11 @@ def command_path():
 
 def exists(path):
     return path.exists() or path.is_symlink()
+
+
+def owned_link(path):
+    """Tell whether this is our symlink, also when the copy it leads to is gone."""
+    return path.is_symlink() and re.fullmatch(r"app-\w+", os.readlink(path)) is not None
 
 
 def regular_file(path):
@@ -116,101 +123,88 @@ def only_one(root):
     raise InstallError("Nothing was changed, because another installation or removal does not end")
 
 
-@contextmanager
-def no_starts():
-    """Hold the start lock of bin/quickshell-launcher, so that no launcher starts from files that are about to go.
-
-    Gives the descriptor of the lock, which `control` hands on, or None without a runtime directory.
-    """
-    if "QUICKSHELL_LAUNCHER_SERVED" not in os.environ:
-        yield None
-        return
-    path = Path(os.environ["QUICKSHELL_LAUNCHER_SERVED"]).with_name("quickshell-launcher.lock")
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-    try:
-        if not lock_within(descriptor, time.monotonic() + LOCK_SECONDS, path):
-            raise InstallError("Nothing was changed, because another start or stop of the launcher does not end")
-        yield descriptor
-    finally:
-        os.close(descriptor)
-
-
-def refuse_foreign_files():
+def refuse_foreign_files(root):
     if exists(command_path()) and not owned_command():
         raise InstallError(f"This file belongs to something else and is not touched: {command_path()}")
-    app = data_folder() / "app"
-    if exists(app) and not owned_folder(app):
-        raise InstallError(f"This directory belongs to something else and is not touched: {app}")
+    if exists(root / "app") and not owned_link(root / "app"):
+        raise InstallError(f"This belongs to something else and is not touched: {root / 'app'}")
 
 
-def control(app, command, lock):
-    """Call the launcher of an unpacked or mounted AppImage and return its exit status, output and errors."""
-    # Not pipes: the instance that `start` leaves behind could keep them open.
-    with tempfile.TemporaryFile("w+", errors="replace") as output, tempfile.TemporaryFile("w+", errors="replace") as errors:
+def control(copy, command, seconds=CONTROL_SECONDS):
+    """Call AppRun of a copy. Return None when that went well, otherwise what it said."""
+    # Not a pipe: the instance that `start` leaves behind could keep it open.
+    with tempfile.TemporaryFile("w+", errors="replace") as errors:
         try:
-            done = subprocess.run([str(app / "AppRun"), command], stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
-                                  pass_fds=[lock], env={**os.environ, "QUICKSHELL_LAUNCHER_LOCK": str(lock)},
-                                  timeout=CONTROL_SECONDS)
+            # In a session of its own, so that Ctrl+C does not reach it and all of it can be ended together.
+            called = subprocess.Popen([str(copy / "AppRun"), command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=errors, start_new_session=True)
+        except OSError as error:
+            return str(error)
+        try:
+            if not called.wait(seconds):
+                return None
         except subprocess.TimeoutExpired:
-            raise InstallError(f"`{command}` of the launcher did not end within {CONTROL_SECONDS} s") from None
-        output.seek(0)
+            return f"`{command}` did not end within {seconds} s."
+        finally:
+            if called.returncode is None:
+                os.killpg(called.pid, signal.SIGKILL)
+                called.wait()
         errors.seek(0)
-        return done.returncode, output.read().strip(), errors.read().strip()
+        return errors.read().strip() or f"`{command}` ended with status {called.returncode}."
 
 
-def instance_is_left():
-    """Tell whether a launcher of an AppImage runs, without asking qs.
+def launchers(belongs):
+    """Return the processes of running launchers whose environment `belongs` accepts.
 
-    bin/quickshell-launcher marks every instance it starts, and neither the helper nor the programs that the launcher
-    starts have both variables.
+    The processes themselves are looked up, because a qs that is broken can say nothing about them.
+    bin/quickshell-launcher marks the instances it starts. Their helper has the other variables, and no program that the
+    launcher starts for the user has any of them.
     """
-    served = os.environ.get("QUICKSHELL_LAUNCHER_SERVED")
+    found = []
     for directory in Path("/proc").glob("[0-9]*"):
         try:
             if directory.stat().st_uid != os.getuid():
                 continue
             entries = (directory / "environ").read_bytes().split(b"\0")
+            arguments = (directory / "cmdline").read_bytes().split(b"\0")
         except OSError:
             continue  # It ended, or it may not be read.
-        variables = dict(entry.split(b"=", 1) for entry in entries if b"=" in entry)
-        # Without a runtime directory of our own, that of the instance is not known.
-        if b"QUICKSHELL_LAUNCHER_START" in variables and b"QUICKSHELL_LAUNCHER_SERVED" in variables and (
-                served is None or variables[b"QUICKSHELL_LAUNCHER_SERVED"] == os.fsencode(served)):
-            return True
-    return False
+        variables = dict(os.fsdecode(entry).split("=", 1) for entry in entries if b"=" in entry)
+        if {"APPDIR", "QUICKSHELL_LAUNCHER_SERVED"} <= variables.keys() and belongs(variables) and (
+                "QUICKSHELL_LAUNCHER_START" in variables or b"backend.helper" in arguments):
+            found.append(int(directory.name))
+    return found
 
 
-def stop_running(app, bundle, lock):
-    """End a running launcher, whose files are about to go. Tell whether there was one.
+def of_this_session(variables):
+    return variables["QUICKSHELL_LAUNCHER_SERVED"] == os.environ.get("QUICKSHELL_LAUNCHER_SERVED")
 
-    The installed copy is asked first, because its qs is the one that most likely started the instance.
-    """
-    # One sign of it is enough, because what a broken qs says later must not hide it.
-    ran, problem = instance_is_left(), None
-    for each in (app, bundle) if lock is not None else ():
-        if not (each / "AppRun").is_file():
-            continue
-        # `status` also ends with 1 when an instance does not answer, and then prints no state.
-        ran = control(each, "status", lock)[1] != "stopped" or ran
-        # Asked in any case, because an instance that still loads counts as stopped there.
-        status, _, errors = control(each, "stop", lock)
-        if not status:
-            # qs may know nothing of an instance whose process is still there.
-            deadline = time.monotonic() + END_SECONDS
-            while instance_is_left():
-                if time.monotonic() >= deadline:
-                    raise InstallError("Nothing was changed, because the process of the running launcher does not end")
-                time.sleep(0.1)
-            return ran
-        if "qs was not found" not in errors:
-            problem = errors
-    # A qs that fails says nothing about the launcher, but its process does.
-    if not instance_is_left():
-        return ran
-    if problem:
-        raise InstallError(f"Nothing was changed, because the running launcher did not stop. {problem}")
-    raise InstallError("Nothing was changed, because a launcher runs and cannot be stopped from here. "
-                       "Run `quickshell-launcher stop` in your desktop session first")
+
+def of_copy(copy):
+    return lambda variables: variables["APPDIR"] == str(copy)
+
+
+def end_launchers(belongs):
+    """End launchers and wait until they are gone. Tell whether there was one."""
+    begin, asked = time.monotonic(), set()
+    while found := launchers(belongs):
+        waited = time.monotonic() - begin
+        if waited > END_SECONDS:
+            raise InstallError(f"The running launcher does not end (process {', '.join(map(str, found))}).")
+        for process in found:
+            if process not in asked or waited > KILL_SECONDS:
+                try:
+                    os.kill(process, signal.SIGKILL if waited > KILL_SECONDS else signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        asked.update(found)
+        time.sleep(0.05)
+    return bool(asked)
+
+
+def copies(root):
+    """Return our copies. One that is called `gone-` instead of `app-` was about to be removed."""
+    return [path for path in (*root.glob("app-*"), *root.glob("gone-*")) if owned_folder(path)]
 
 
 def remove_folder(path):
@@ -224,98 +218,54 @@ def remove_folder(path):
     path.rmdir()
 
 
-def end_staging(app, staged):
-    """Remove a staging directory. An old copy in it that nothing has replaced goes back first."""
-    if owned_folder(staged / "old") and not exists(app):
-        (staged / "old").rename(app)
-    remove_folder(staged)
+def names(copy):
+    """Return the name that a copy is used under and the one that it is removed under."""
+    end = copy.name.split("-", 1)[1]
+    return copy.with_name(f"app-{end}"), copy.with_name(f"gone-{end}")
 
 
-def recover(root, staged=None):
-    """Undo what interrupted runs left behind, except for the staging directory of this one.
-
-    The caller holds both locks and no launcher runs, so none of it is still in use.
-    """
-    for left in root.glob(".app-*"):
-        if left != staged and owned_folder(left):
-            # Without an old copy it was a first installation, and the complete copy it put in place may stay.
-            if regular_file(left / PENDING) and (exists(left / "old") or exists(left / "new")):
-                put_back(root / "app", left)
-            end_staging(root / "app", left)
-
-
-def staging(root):
-    staged = Path(tempfile.mkdtemp(prefix=".app-", dir=root))
-    (staged / FOLDER_MARKER).write_text(MARKER)
-    return staged
+def remove_unused(root):
+    """Remove all copies except the installed one and those that a launcher still runs from."""
+    for copy in copies(root):
+        used, gone = names(copy)
+        if (root / "app").resolve() == copy:
+            continue
+        # Under the other name nothing can start from it any more, so the second look is the last one that is needed.
+        if not launchers(of_copy(used)):
+            copy.rename(gone)
+            if not launchers(of_copy(used)):
+                remove_folder(gone)
+                continue
+        if gone.exists():
+            gone.rename(used)
 
 
-def command_text(app):
-    """Return the command. It also finds the old copy when an update was cut off between moving the two."""
-    return SHELL_MARKER + f"""root={shlex.quote(str(app.parent))}
-for each in "$root"/app "$root"/.app-*/old; do
-    if [ -f "$each/{FOLDER_MARKER}" ] && [ -x "$each/AppRun" ]; then exec "$each/AppRun" "$@"; fi
-done
-echo "quickshell-launcher: the installation in $root is incomplete; install the AppImage again" >&2
+def command_text(root):
+    return SHELL_MARKER + f"""root={shlex.quote(str(root))}
+app=$(CDPATH='' cd -P -- "$root/app" 2>/dev/null && pwd -P) && [ -x "$app/AppRun" ] && exec "$app/AppRun" "$@"
+echo "quickshell-launcher: the installation in $root is damaged; install the AppImage again" >&2
 exit 1
 """
 
 
-def write_command(text):
+def write_command(root):
     path = command_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=".quickshell-launcher-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w") as stream:
-            stream.write(text)
+            stream.write(command_text(root))
         os.chmod(name, 0o755)
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
 
 
-def exchange(first, second):
-    """Swap two directories in one step. Tell whether the file system can do that."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    if not hasattr(libc, "renameat2"):
-        return False
-    if not libc.renameat2(AT_FDCWD, os.fsencode(first), AT_FDCWD, os.fsencode(second), RENAME_EXCHANGE):
-        return True
-    problem = ctypes.get_errno()
-    if problem in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, errno.EXDEV):
-        return False
-    raise OSError(problem, os.strerror(problem), str(first))
-
-
-def put_in_place(app, staged):
-    """Move the new copy to its place. The one that was there is in `new` or `old` afterwards."""
-    if exists(app):
-        if exchange(staged / "new", app):
-            return
-        # `recover` brings the old copy back if this ends between the two steps.
-        app.rename(staged / "old")
-    (staged / "new").rename(app)
-
-
-def put_back(app, staged):
-    """Undo `put_in_place`, wherever it stopped."""
-    # Not the device too, because some file systems get another number after every boot.
-    if exists(app) and str(app.stat().st_ino) == (staged / PENDING).read_text():
-        if exists(staged / "new"):
-            if exchange(staged / "new", app):
-                return
-            # Under this name `recover` brings it back if this ends between the next two steps.
-            (staged / "new").rename(staged / "old")
-        app.rename(staged / "failed")
-    if not exists(app) and exists(staged / "old"):
-        (staged / "old").rename(app)
-
-
-def start_again(app, lock):
-    try:
-        return control(app, "start", lock)[0] == 0
-    except InstallError:
-        return False
+def switch(root, copy):
+    """Make this the installed copy, in one step."""
+    link = copy / "link"  # Made in there, so that it goes with the copy when this is cut off.
+    link.symlink_to(copy.name)
+    os.replace(link, root / "app")
 
 
 def interrupt(*_):
@@ -323,7 +273,7 @@ def interrupt(*_):
 
 
 def keep_going(*_):
-    """Do nothing. The launcher that `replace` starts would inherit SIG_IGN, but not this."""
+    """Do nothing. The launcher that is started would inherit SIG_IGN, but not this."""
 
 
 def on_end_signals(action):
@@ -332,95 +282,112 @@ def on_end_signals(action):
         signal.signal(each, action)
 
 
-def replace(app, staged, bundle, lock):
-    """Swap the copies while no launcher can start, and undo everything when a step fails."""
-    command = command_path().read_text() if exists(command_path()) else None
-    restart = stop_running(app, bundle, lock)
-    recover(app.parent, staged)
+def start_from(copy):
+    """Start the launcher of this copy, although a key press can start the installed one at the same time."""
+    for _ in range(3):
+        if problem := control(copy, "start"):
+            raise InstallError(f"The new version did not start. {problem}")
+        if launchers(of_copy(copy)):
+            return
+        end_launchers(of_this_session)
+    raise InstallError("The old version was started again and again.")
+
+
+def activate(root, copy):
+    """Install a finished copy. A running launcher has to run from it first. Tell whether there was one."""
+    app, had_command = root / "app", exists(command_path())
     try:
-        on_end_signals(interrupt)
-        # Moved to its name as a whole, so `recover` never reads half of it.
-        (staged / "pending.new").write_text(str((staged / "new").stat().st_ino))
-        (staged / "pending.new").rename(staged / PENDING)
-        put_in_place(app, staged)
-        write_command(command_text(app))
-        # From here on the update either gets to its end or is undone because of the launcher.
-        on_end_signals(keep_going)
-        if restart:
-            status, _, errors = control(app, "start", lock)
-            if status:
-                raise InstallError(f"The new version did not start. {errors}")
-        (staged / PENDING).unlink()
-    except (Exception, KeyboardInterrupt) as error:
-        on_end_signals(keep_going)
-        if restart:
-            try:
-                stop_running(app, bundle, lock)
-            except InstallError as problem:
-                # Its files have to stay with it.
-                (staged / PENDING).unlink(missing_ok=True)
-                raise InstallError(f"The update could not be undone, because the new launcher does not stop. {error}") from problem
-        if exists(staged / PENDING):
-            put_back(app, staged)
-        if command is None:
+        ran = end_launchers(of_this_session)
+    except InstallError as error:
+        raise InstallError(f"Nothing was changed. {error}") from error
+    try:
+        if ran:
+            start_from(copy)
+        write_command(root)
+        os.sync()  # A power failure must not leave a command that leads to empty files.
+        switch(root, copy)
+    except (InstallError, OSError) as error:
+        if not had_command:
             command_path().unlink(missing_ok=True)
-        elif command_path().read_text() != command:
-            write_command(command)
         note = ""
-        if restart and not (exists(app) and start_again(app, lock)):
-            note = " The launcher does not run now."
-        raise InstallError(f"Nothing was installed, and what was there before is back.{note} "
-                           f"{str(error) or 'It was interrupted.'}") from error
-    return restart
+        if ran:
+            try:
+                end_launchers(of_this_session)
+                if not app.exists() or control(app.resolve(), "start"):
+                    note = " The launcher does not run now."
+            except InstallError as problem:
+                note = f" {problem}"
+        raise InstallError(f"Nothing was installed, and what was there before is unchanged.{note} {error}") from error
+    return ran
 
 
 def install(bundle):
     """Install or update. Tell whether a running launcher was replaced and started again."""
     root = data_folder()
-    app = root / "app"
-    refuse_foreign_files()
-    if app.resolve() == bundle:
-        write_command(command_text(app))
+    refuse_foreign_files(root)
+    if (root / "app").resolve() == bundle:
+        write_command(root)
         return False
-    staged = staging(root)
+    copy = Path(tempfile.mkdtemp(prefix="app-", dir=root))
     try:
-        # What takes long or can fail for lack of space comes before the running launcher is stopped.
-        shutil.copytree(bundle, staged / "new", symlinks=True)
-        (staged / "new" / FOLDER_MARKER).write_text(MARKER)
-        with no_starts() as lock:
-            return replace(app, staged, bundle, lock)
+        # What takes long or can fail for lack of space comes before the running launcher is ended.
+        (copy / FOLDER_MARKER).write_text(MARKER)
+        shutil.copytree(bundle, copy, symlinks=True, dirs_exist_ok=True)
+        if problem := control(copy, "--check", CHECK_SECONDS):
+            raise InstallError(f"Nothing was changed, because the new version does not work here. {problem}")
+        on_end_signals(keep_going)
+        return activate(root, copy)
     finally:
-        end_staging(app, staged)
+        on_end_signals(keep_going)
+        if not (copy / FOLDER_MARKER).exists():
+            copy.rmdir()
+        try:
+            remove_unused(root)
+        except OSError as error:
+            print(f"quickshell-launcher: an unused copy is left in {root}, which the next --install removes: {error}",
+                  file=sys.stderr)
 
 
-def uninstall(bundle):
+def uninstall():
     root = data_folder()
-    app = root / "app"
-    refuse_foreign_files()
-    if not exists(app) and not exists(command_path()):
+    refuse_foreign_files(root)
+    if not exists(root / "app") and not exists(command_path()) and not copies(root):
         raise InstallError(f"There is no installation in {root}.")
-    with no_starts() as lock:
-        stop_running(app, bundle, lock)
-        recover(root)
-        command_path().unlink(missing_ok=True)
-        if exists(app):
-            # Moved first, because an interrupted removal could take the marker and leave the rest. Not to `old`, which
-            # the next run would bring back.
-            staged = staging(root)
-            app.rename(staged / "removed")
-            remove_folder(staged)
+    on_end_signals(keep_going)
+    try:
+        # In every session of this user, because all of them use these files.
+        end_launchers(lambda variables: Path(variables["APPDIR"]).parent == root)
+    except InstallError as error:
+        raise InstallError(f"Nothing was changed. {error}") from error
+    command_path().unlink(missing_ok=True)
+    (root / "app").unlink(missing_ok=True)
+    for copy in copies(root):
+        used, gone = names(copy)
+        copy.rename(gone)
+        end_launchers(of_copy(used))  # A key press can have started one a moment ago.
+        remove_folder(gone)
+
+
+def check():
+    """Fail when the programs of this copy do not run on this computer."""
+    import backend.helper  # noqa: F401
+    done = subprocess.run(["qs", "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+    if done.returncode:
+        raise InstallError(f"qs ended with status {done.returncode}. {done.stderr.strip()}")
 
 
 def main(arguments):
     if len(arguments) != 1:
         print(f"quickshell-launcher: {arguments[0]} takes no arguments", file=sys.stderr)
         return 2
-    bundle = Path(os.environ["APPDIR"]).resolve()
     if arguments == ["--version"]:
         print(__version__)
+    elif arguments == ["--check"]:
+        check()
     elif arguments == ["--install"]:
+        on_end_signals(interrupt)
         with only_one(data_folder()):
-            restarted = install(bundle)
+            restarted = install(Path(os.environ["APPDIR"]).resolve())
         print(f"Installed Quickshell Launcher {__version__}: {command_path()}")
         if restarted:
             print("The running launcher was replaced and started again.")
@@ -428,7 +395,7 @@ def main(arguments):
             print(f"{command_path().parent} is not in your PATH, so call the command with its whole path.")
     elif arguments == ["--uninstall"]:
         with only_one(data_folder()):
-            uninstall(bundle)
+            uninstall()
         print("Removed Quickshell Launcher. Histories, caches and settings were kept.")
     return 0
 
@@ -439,3 +406,6 @@ if __name__ == "__main__":
     except (InstallError, OSError, shutil.Error) as error:
         print(f"quickshell-launcher: {error}", file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt:
+        print("quickshell-launcher: Nothing was changed, because it was interrupted", file=sys.stderr)
+        sys.exit(130)

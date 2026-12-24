@@ -43,6 +43,6 @@ if [ -d "${XDG_RUNTIME_DIR:-}" ]; then
 fi
 
 case ${1:-} in
-    --install | --uninstall | --version) exec "$APPDIR/usr/bin/python3" "$program/install.py" "$@" ;;
+    --install | --uninstall | --version | --check) exec "$APPDIR/usr/bin/python3" "$program/install.py" "$@" ;;
 esac
 exec "$program/bin/quickshell-launcher" "$@"

@@ -10,11 +10,11 @@ root=$(dirname -- "$(dirname -- "$self")")
 # packaging/serve.sh fills it with a copy of the configuration.
 served=${QUICKSHELL_LAUNCHER_SERVED:-$root}
 config=$served/quickshell/launcher/shell.qml
-held=${QUICKSHELL_LAUNCHER_LOCK:-}
-unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST QUICKSHELL_LAUNCHER_LOCK
+unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST
 
 START_SECONDS=5
 CALL_SECONDS=5
+HELPER_SECONDS=10  # Python can take long to load after a computer was switched on.
 END_SECONDS=4
 KILL_GRACE=0.5
 
@@ -67,6 +67,8 @@ call() {
     ((status == 0)) || return 1
     if [[ $1 == state ]]; then
         [[ $answer == open || $answer == closed ]]
+    elif [[ $1 == ready ]]; then
+        [[ $answer == true ]]
     else
         [[ -z $answer ]]
     fi
@@ -83,34 +85,28 @@ add_flatpak_directories() {
 }
 
 # Hold the start lock until this process ends, so only one caller at a time starts or stops an instance.
-# packaging/install.py holds it already and passes its open file, which counts as the same holder.
 lock() {
-    local file=${XDG_RUNTIME_DIR:?is not set}/quickshell-launcher.lock
-    if [[ -n $held && /proc/self/fd/$held -ef $file ]]; then
-        ((held == 9)) || exec 9>&"$held" {held}>&-
-    else
-        exec 9>"$file"
-    fi
+    exec 9>"${XDG_RUNTIME_DIR:?is not set}/quickshell-launcher.lock"
     flock -w $((START_SECONDS + CALL_SECONDS + END_SECONDS)) 9 || fail "another start or stop of the launcher does not end"
 }
 
-# Print the processes that carry the mark of this start.
+# Print the processes that a start has marked and that have the variable in `mark`.
 marked() {
-    local directory entry
+    local directory entry started found
     for directory in /proc/[0-9]*; do
         [[ -O $directory ]] || continue
+        started="" found=""
         while IFS= read -r -d '' entry; do
-            if [[ $entry == "$mark" ]]; then
-                printf '%s\n' "${directory#/proc/}"
-                break
-            fi
+            [[ $entry != QUICKSHELL_LAUNCHER_START=* ]] || started=1
+            [[ $entry != "$mark" ]] || found=1
         done 2>/dev/null <"$directory/environ" || true
+        [[ -z $started || -z $found ]] || printf '%s\n' "${directory#/proc/}"
     done 2>/dev/null
 }
 
-# End what a failed start leaves behind. A detached instance is no child of this script and may not be known to
-# qs yet, so its environment is what tells it from every other process. Runs before the lock is released.
-end_started() {
+# End instances that qs may not know, such as what a failed start leaves behind. A detached instance is no child of this
+# script, so its environment is what tells it from every other process. Runs before the lock is released.
+end_marked() {
     local begin=$SECONDS signal pids
     while true; do
         mapfile -t pids < <(marked)
@@ -121,7 +117,8 @@ end_started() {
         kill -s "$signal" "${pids[@]}" 2>/dev/null || true
         sleep 0.05
     done
-    printf 'quickshell-launcher: the failed start left processes: %s\n' "${pids[*]}" >&2
+    printf 'quickshell-launcher: these processes of the launcher do not end: %s\n' "${pids[*]}" >&2
+    return 1
 }
 
 # Start an instance unless one runs. The caller holds the lock.
@@ -134,7 +131,7 @@ start() {
     local deadline=$((SECONDS + START_SECONDS))
     add_flatpak_directories
     mark=QUICKSHELL_LAUNCHER_START=$$-$EPOCHREALTIME
-    trap end_started EXIT
+    trap end_marked EXIT
     # -d detaches the instance and returns once it is loaded; -n refuses a second one that was started without
     # this script. The instance must not inherit the lock.
     (cd -- "$HOME" && export "${mark?}" && exec timeout "$START_SECONDS" qs -n -d -p "$config") </dev/null >/dev/null 2>&1 9>&- ||
@@ -144,6 +141,15 @@ start() {
         sleep 0.05
     done
     trap - EXIT
+}
+
+# Wait until the helper of the running instance can answer. Without it the window opens, but finds nothing.
+wait_for_helper() {
+    local deadline=$((SECONDS + HELPER_SECONDS))
+    until call ready; do
+        ((SECONDS < deadline)) || fail "the launcher runs, but its helper does not; see: qs log -p '$config'"
+        sleep 0.05
+    done
 }
 
 # Print the time in microseconds. Some locales write the fraction after a comma.
@@ -219,6 +225,8 @@ case $command in
     start)
         lock
         start
+        exec 9>&-
+        wait_for_helper
         ;;
     stop)
         lock

@@ -53,6 +53,8 @@ if "ipc" in arguments:
         state, function = instance.read_text(), called[1]
         if function == "state":
             print(state)
+        elif function == "ready":
+            print("false" if (root / "helpless").exists() else "true")
         else:
             instance.write_text({{"open": "open", "close": "closed",
                                   "toggle": "closed" if state == "open" else "open"}}[function])
@@ -259,6 +261,15 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(self.run_launcher("status"), (0, "running\n", ""))
         self.assertEqual(self.run_launcher("stop"), (0, "", ""))
         self.assertIsNone(self.instance())
+
+    def test_start_waits_for_the_helper(self):
+        (self.fake / "helpless").touch()
+        begin = time.monotonic()
+        status, _, errors = self.run_launcher("start")
+        self.assertEqual(status, 1)
+        self.assertIn("its helper does not", errors)
+        self.assertGreater(time.monotonic() - begin, 8)
+        self.assertEqual(self.run_launcher("toggle")[0], 0)  # The window opens all the same and says what is wrong.
 
     def test_stop_ends_an_instance_that_does_not_answer(self):
         for problem in ("hang", "loading"):

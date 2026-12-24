@@ -41,10 +41,10 @@ else
     gh release create "$tag" "${files[@]}" --verify-tag --draft \
         --title "Quickshell Launcher $version" --notes-file "$notes"
 fi
-uploaded=$(gh release view "$tag" --json assets --jq '.assets[].name')
-for expected in "${files[@]}"; do
-    [[ $'\n'$uploaded$'\n' == *$'\n'"$expected"$'\n'* ]] || fail "$expected is missing in the draft, which was not published"
-done
+uploaded=$(gh release view "$tag" --json assets --jq '.assets[].name' | LC_ALL=C sort) || fail 'the draft could not be read'
+expected=$(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
+[[ $uploaded == "$expected" ]] ||
+    fail "the draft was not published, because it does not have exactly the files of this build. It has: ${uploaded//$'\n'/, }"
 check_tag
 gh release edit "$tag" --draft=false --notes-file "$notes"
 gh release view "$tag" --json url,isDraft,assets

@@ -270,10 +270,11 @@ class Smoke:
                               timeout=COMMAND_SECONDS)
         assert int(done.stdout or 0) > 50, done.stdout + done.stderr
         # A library that was forgotten would come from this computer, where it exists, and fit by chance.
-        bundled = {path.name for path in (self.app / "usr/lib").iterdir()}
+        app = self.app.resolve()
+        bundled = {path.name for path in (app / "usr/lib").iterdir()}
         for pid in (helper, *processes("shell.qml")):
             paths = {line.split(None, 5)[5] for line in Path(f"/proc/{pid}/maps").read_text().splitlines() if ".so" in line}
-            foreign = {path for path in paths if not path.startswith(str(self.app))}
+            foreign = {path for path in paths if not path.startswith(str(app))}
             allowed = SYSTEM_LIBRARIES if pid == helper else None
             wrong = {path for path in foreign if Path(path).name in bundled
                      or allowed is not None and not Path(path).name.startswith(allowed)}
@@ -282,10 +283,11 @@ class Smoke:
         assert not problems, "\n".join(problems)
 
     def removal(self):
-        # An update replaces the files below a running launcher, so it is started again.
+        # A running launcher is started again from the new copy.
         before = processes("backend.helper")
         self.appimage("--install")
         assert self.run(self.command, "status") == "running\n" and processes("backend.helper") != before
+        assert len(list(self.app.parent.iterdir())) == 2, "the old copy is still there"
         self.appimage("--uninstall")
         assert not self.command.exists() and not self.app.exists()
         wait(lambda: not processes("shell.qml") and not processes("backend.helper"), "the launcher ended")

@@ -74,6 +74,7 @@ PanelWindow {
 
         function close(): void { window.hide() }
         function state(): string { return window.visible ? "open" : "closed" }
+        function ready(): bool { return app.helperRunning }
 
         // For the live tests: what the window shows and whether keys reach it. Only with a trace, and the typed text
         // only as a hash, because the answer must not hand it to other programs.

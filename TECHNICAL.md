@@ -67,13 +67,13 @@ The AppImage and its installed command also accept three management options:
 
 | Option | Effect |
 | --- | --- |
-| `--install` | Unpacks the launcher into `${XDG_DATA_HOME:-~/.local/share}/quickshell-launcher/app` and writes `~/.local/bin/quickshell-launcher` without `sudo` |
-| `--uninstall` | Stops the launcher if running and removes the unpacked copy and `~/.local/bin/quickshell-launcher`. Histories, caches and settings stay on disk |
+| `--install` | Unpacks the launcher below `${XDG_DATA_HOME:-~/.local/share}/quickshell-launcher/` and writes `~/.local/bin/quickshell-launcher` without `sudo` |
+| `--uninstall` | Stops the launcher if running and removes the unpacked files and `~/.local/bin/quickshell-launcher`. Histories, caches and settings stay on disk |
 | `--version` | Prints the launcher version |
 
 Calling `~/.local/bin/quickshell-launcher` avoids mounting the AppImage on every press, so it opens faster than calling the `.AppImage` file directly. If your system cannot mount AppImages with FUSE, run the AppImage once with `--appimage-extract-and-run --install`, then use `~/.local/bin/quickshell-launcher`. You cannot start a background instance directly with `--appimage-extract-and-run`, because the AppImage runtime deletes its temporary directory as soon as the command exits.
 
-`--install` and `--uninstall` check ownership markers before modifying `~/.local/bin/quickshell-launcher` or the unpacked `app` directory. If a file or directory belongs to something else, they stop without touching it.
+`--install` and `--uninstall` check ownership markers before modifying `~/.local/bin/quickshell-launcher` or the unpacked files. If a file or directory belongs to something else, they stop without touching it.
 
 ## Settings and environment variables
 
@@ -169,7 +169,7 @@ On its first start, or when you run `import-wofi`, the launcher copies histories
 | `${XDG_CACHE_HOME:-~/.cache}/quickshell-launcher/` | `files.index`, `files-roots.json`, `files.lock`, `exchange-rates.json`, `repositories.json` |
 | `${XDG_STATE_HOME:-~/.local/state}/quickshell-launcher/` | `submenu-usage.json`, `path-history.json`, `history.lock`, `import.json`, `import.lock` |
 | `${XDG_DATA_HOME:-~/.local/share}/recently-used.xbel` | Desktop recent files, read-only, merged with `path-history.json` up to 100 existing paths |
-| `${XDG_DATA_HOME:-~/.local/share}/quickshell-launcher/app` | Unpacked AppImage runtime created by `--install` |
+| `${XDG_DATA_HOME:-~/.local/share}/quickshell-launcher/app` | Symlink to the installed copy, a directory `app-<random>` beside it, both created by `--install` |
 | `~/.local/bin/quickshell-launcher` | Wrapper command created by `--install` |
 | `$XDG_RUNTIME_DIR/quickshell-launcher.lock` | Lock file preventing concurrent starts or stops |
 | `$XDG_RUNTIME_DIR/quickshell-launcher-app` | Runtime copy of the interface and helper used by the AppImage |
@@ -191,7 +191,15 @@ The helper keeps clipboard previews in memory only while the window is open and 
 
 ## Updates and recovery
 
-To update an installed AppImage, download the new version, verify its `.sha256` file and run `--install` on it. If the launcher is running, `--install` stops it, replaces the files in `${XDG_DATA_HOME:-~/.local/share}/quickshell-launcher/app` and starts it again. If the running instance refuses to stop, the update aborts without changing files. Histories, caches and settings stay untouched.
+To update an installed AppImage, download the new version, verify its `.sha256` file and run `--install` on it. `--install` works in this order:
+
+1. It unpacks the new version into a directory of its own and checks that its programs run on your computer.
+2. If the launcher is running, it stops it and starts the new version.
+3. When that works, it switches the symlink `${XDG_DATA_HOME:-~/.local/share}/quickshell-launcher/app` to the new version and removes the old one.
+
+If a step fails, the old version stays installed, and a launcher that was running is started again. If `--install` is cut off, the old version stays installed too. Run `--install` again in that case, which also removes what was left. Histories, caches and settings stay untouched.
+
+If a launcher in another session of yours still runs from the old version, that version stays on disk until a later `--install`.
 
 To roll back, run `--install` from a previous AppImage file.
 
