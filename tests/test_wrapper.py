@@ -108,7 +108,7 @@ class WrapperTest(unittest.TestCase):
             path.mkdir()
         tools = self.root / "bin"
         write_executable(tools / "qs", FAKE_QS)
-        for name in ("bash", "readlink", "dirname", "timeout", "flock", "sleep", "cat"):
+        for name in ("bash", "readlink", "dirname", "timeout", "flock", "sleep", "cat", "grep"):
             (tools / name).symlink_to(shutil.which(name))
         # Records what the backend is started with; the fake qs names its interpreter by path.
         write_executable(tools / "python3", f'#!{shutil.which("bash")}\nprintf "%s\\n" "$PWD" "$@"\nexit 7\n')

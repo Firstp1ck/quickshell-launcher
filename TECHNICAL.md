@@ -16,7 +16,7 @@ Your system provides:
 
 - A Wayland compositor with layer-shell support.
 - OpenGL and EGL graphics libraries and drivers. On Ubuntu 24.04 these are `libgl1`, `libegl1`, `libopengl0`, `libdrm2`, `libgbm1`, `libwayland-client0` and `ca-certificates`.
-- `bash` and `util-linux` for `flock`.
+- `bash`, `grep` and `util-linux` for `flock`.
 - The programs the launcher only starts for you, such as `xdg-open`, your terminal and any quick-action tools or scripts.
 
 ### Checkout requirements
@@ -27,7 +27,7 @@ Running from a checkout needs these packages on your system:
 - Quickshell 0.3 with its `qs` command on Qt 6.9 or newer. Tested with 0.3.2 and Qt 6.12.
 - Python 3.12 or newer with PyGObject.
 - `fzf` 0.68.0 or newer for every fuzzy search: applications, files, clipboard entries, repositories and quick actions. Calculating, a conversion you type in full and the web search work without it. An older version fails with `Fuzzy suggestions require fzf 0.68.0 or newer; found <version>`.
-- `bash`, `util-linux` for `flock`, plus `readlink`, `dirname`, `timeout` and `sleep`.
+- `bash`, `util-linux` for `flock`, plus `grep`, `readlink`, `dirname`, `timeout` and `sleep`.
 - JetBrainsMono Nerd Font is the interface font. It is optional from a checkout, and Qt falls back to another font if it is missing.
 
 Optional `ionice` and `nice` lower background file-indexing priority. Optional `notify-send` displays desktop notifications when a quick action fails after the window closes.

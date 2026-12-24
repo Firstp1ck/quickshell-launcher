@@ -92,16 +92,13 @@ lock() {
 
 # Print the processes that a start has marked and that have the variable in `mark`.
 marked() {
-    local directory entry started found
-    for directory in /proc/[0-9]*; do
-        [[ -O $directory ]] || continue
-        started="" found=""
+    local file entry
+    # grep looks for the first mark, because bash takes half a second to read the environments of all processes.
+    grep -lsz '^QUICKSHELL_LAUNCHER_START=' /proc/[0-9]*/environ | while IFS= read -r file; do
         while IFS= read -r -d '' entry; do
-            [[ $entry != QUICKSHELL_LAUNCHER_START=* ]] || started=1
-            [[ $entry != "$mark" ]] || found=1
-        done 2>/dev/null <"$directory/environ" || true
-        [[ -z $started || -z $found ]] || printf '%s\n' "${directory#/proc/}"
-    done 2>/dev/null
+            [[ $entry != "$mark" ]] || printf '%s\n' "${file//[!0-9]/}"
+        done 2>/dev/null <"$file"
+    done 2>/dev/null || true
 }
 
 # End instances that qs may not know, such as what a failed start leaves behind. A detached instance is no child of this
