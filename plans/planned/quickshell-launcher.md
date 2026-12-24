@@ -149,7 +149,7 @@ State: `open`, `built`, `verified`, `limited`. Evidence is filled in during the 
 | 49 | Every state-changing action can be recorded instead of executed; automated tests and the nested session run only in that mode. | 1, 0 | | open |
 | 50 | A helper that dies is restarted and reported in the status line; programs it started keep running and hold none of its pipes. | 1, 3 | | open |
 | 51 | Clipboard previews are dropped when the launcher closes; no clipboard content is written to logs, traces or state. | 1 | | open |
-| 52 | The nested live session starts, drives and stops without touching the user's desktop and leaves no process behind. | 0 | | open |
+| 52 | The nested live session starts, drives and stops without touching the user's desktop and leaves no process behind. | 0 | `tests.nested.test_smoke` (2 tests) at `fe9003b`, re-run by the orchestrator; no `kwin_wayland --virtual` process and no session directory afterwards. The isolation check refuses to start when `/dev/input`, `/dev/uinput`, the system bus, X11 sockets or a foreign runtime directory are visible. | verified |
 | 53 | Trace points and a benchmark harness time cold start to first frame, warm toggle to first frame, and key to rendered rows per mode, repeatably, on generated data of real size. | 4 | | open |
 | 54 | The opt-in and the rollback are documented step by step, with a ready Hyprland snippet; no step was applied to `~/.dotfiles` by this work. | 4 | | open |
 | 55 | `./dev.sh check` runs lint, backend tests, QML tests and the nested smoke test from a fresh clone. | 3, 4 | | open |
@@ -169,6 +169,8 @@ Workers are Claude Opus 5.6 at medium effort. Task branch `feat/launcher` in the
 | 4 | Trace points in QML, benchmark harness, opt-in snippet and documentation. | `bench/`, `hypr/`, `docs/integration.md`, `README.md`, `DEVELOPMENT.md` | `./dev.sh bench --quick`, doc commands | simple |
 
 Order: 0, 1a and 2 in parallel → 1b → 3 → 4.
+
+Progress: wave 0 merged into `feat/launcher` at `fe9003b` (2026-12-24).
 
 ## Review and later phases
 
