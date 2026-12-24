@@ -233,6 +233,19 @@ Verdict: acceptable after fixes, confidence 98/100. Sol rechecked the earlier fi
 
 Fixes merged at `f93e8ea` (worker commits `37c9fc0`..`e7a4a30`; scope checked, diff read and all 266 unit tests re-run by the orchestrator). S3 uses the signature of `files-roots.json`, which a build writes last. Activations get 1.5 s of the 1.7 s exit limit; the rest is kept for ending a copy. Round 2 by GPT Sol runs on this diff.
 
+### Backend, round 2 (last): GPT Sol, high, on the fix diff `622bdf8..e7a4a30`
+
+Verdict: acceptable after fixes, confidence 97/100. S6 and S7 resolved; S1, S2, S3 and S5 partly, see below. Sol switched each fix off and saw its test fail, and reproduced the new findings with nine probes.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| T1 | A rebuild that replaces the index first and the roots file later can leave stale rows: the signature saw only the roots file. | Accepted: the signature covers both files. |
+| T2 | With a full event pipe, a `close` written just as the exit limit ends can arrive although its quick action was dropped. Also inherited: a quick action still runs when the `close` could not be written at all. | Partly accepted: a quick action runs only after its `close` was written. A write that can be cancelled at the limit is rejected: it needs the window to stop reading and then read again within the last tenth of a second of a helper that is being ended, the window is closing anyway, and the helper names the dropped action. The protocol now says so. |
+| T3 | A process start of `wl-copy` that stalls holds the lock the shutdown needs, so the exit can pass two seconds. | Accepted: the process is created outside the lock; one that appears after the shutdown began is ended. |
+| T4 | With the trace written to a pipe nobody reads, an activation can vanish unnamed, and the start does not notice the end of input. | Rejected: the trace is a test adapter that writes to a file. The protocol now requires a regular file. |
+
+This unit has had its two rounds. The fixes for T1–T3 are checked in the final Sol review of the whole candidate.
+
 ### Interface and lifecycle (waves 2 and 3), round 1: GPT Sol, high, on `feat/launcher` at `b85437d`
 
 Verdict: acceptable after fixes, confidence 96/100. Sol ran the 122 offscreen checks, the 13 wrapper tests and lint, and rendered and looked at all 30 views; it ran no live test because the host was busy. Nine findings, all accepted; the fixes wait until wave 4 is merged, because both touch `App.qml` and the fixtures.

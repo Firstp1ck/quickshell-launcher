@@ -188,7 +188,10 @@ A request could not be understood. Shown in the status line.
 - After a restart QML sends `open` again for the session only if the window is still visible, then its current query with a new `gen`. If the window was closed in the meantime the helper is still restarted, so the next opening is warm, and no `open` is sent for the closed session. At no time do two helpers run.
 - After three exits in a row without a `rows` event in between, QML stops restarting and shows "Search is unavailable. Reopen the launcher to retry." The next opening of the window tries again.
 - The helper survives a failing query: it sends a `message` row with tone `error` naming what failed.
-- When the input ends, the helper finishes what runs and exits within two seconds. An activation that has not ended by then is dropped: no event follows for it, and the helper names it on standard error. QML shows nothing for it, because the window is already gone.
+- When the input ends, the helper finishes what runs and exits within two seconds. An activation that has not ended by then is dropped: its action does not run, and the helper names it on standard error as far as that can be written without waiting. QML shows nothing for it, because the window is already gone. The promise of exactly one `effect` per activation does not hold for a dropped one: usually none follows; a `close` that was already on its way when the limit ended can still arrive without its quick action.
+- A quick action runs only after its `close` event was written. If QML no longer reads, the action does not run.
+- A quick action that fails after `close` cannot use the status line. The helper raises a desktop notification through its action adapter instead.
+- `LAUNCHER_TRACE` has to name a regular file. The helper writes to it while it handles a request, so a pipe that nobody reads would hold up the helper, its start and its exit included.
 
 ## Test adapters
 
