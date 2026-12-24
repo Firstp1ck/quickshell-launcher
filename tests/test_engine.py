@@ -197,9 +197,9 @@ class FileTests(EngineTestCase):
         return write_text(self.home / name, "")
 
     def test_index_covers_hidden_paths_and_leaves_out_the_excluded_ones(self):
-        kept = [self.touch(name) for name in ("Documents/report.txt", ".config/tool/.hidden", "quickshell-launcher/app-of-mine/x")]
+        kept = [self.touch(name) for name in ("Documents/report.txt", ".config/tool/.hidden", "quickshell-launcher/app-frontend/x")]
         for name in (".git/HEAD", ".cache/x", "app/node_modules/x", "app/.venv/x", ".local/share/Trash/x",
-                     ".local/share/quickshell-launcher/app-a_x3efgh/usr/x", ".local/share/quickshell-launcher/gone-abcdefgh/x"):
+                     ".local/share/quickshell-launcher/unpacked-appimage-a_x3efgh/usr/x", ".local/share/quickshell-launcher/removed-appimage-abcdefgh/x"):
             self.touch(name)
         self.assertTrue(engine.refresh_file_index())
         paths = {os.fsdecode(path).rstrip("/") for path in (self.cache / "files.index").read_bytes().split(b"\0") if path}

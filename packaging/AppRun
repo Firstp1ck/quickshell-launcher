@@ -39,6 +39,10 @@ done
 unset QUICKSHELL_LAUNCHER_SERVED
 if [ -d "${XDG_RUNTIME_DIR:-}" ]; then
     QUICKSHELL_LAUNCHER_SERVED=$(CDPATH='' cd -- "$XDG_RUNTIME_DIR" && pwd -P)/quickshell-launcher-app
+    # Two compositors of one user share the runtime directory, but qs finds only the instances on its own display.
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        QUICKSHELL_LAUNCHER_SERVED=$QUICKSHELL_LAUNCHER_SERVED-${WAYLAND_DISPLAY##*/}
+    fi
     export QUICKSHELL_LAUNCHER_SERVED
 fi
 

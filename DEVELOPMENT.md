@@ -89,7 +89,7 @@ Point `HOME` and the `XDG_*` directories at a temporary directory as well. The a
 
 In the AppImage the launcher runs with bundled programs, and `packaging/AppRun` sets the variables they need. Programs that the launcher starts for the user must not get these. `backend/hostenv.py` restores the environment of the desktop, so start such programs only through `start_detached` or `launch_application`.
 
-The AppImage has another path every time it is mounted, but Quickshell finds a running instance by the path of its configuration. `packaging/serve.sh` therefore copies the interface and the helper to `$XDG_RUNTIME_DIR/quickshell-launcher-app` at every start and runs them from there.
+The AppImage has another path every time it is mounted, but Quickshell finds a running instance by the path of its configuration. `packaging/serve.sh` therefore copies the interface and the helper to `$XDG_RUNTIME_DIR/quickshell-launcher-app-$WAYLAND_DISPLAY` at every start and runs them from there.
 
 `packaging/install.py` never changes files that a launcher may use. Every version gets a new directory, and moving the symlink `app` is the only step that installs it. Keep it that way, because then an update that fails or is cut off needs no repair. The installer finds running launchers by their environment, so it does not depend on a `qs` that may be broken.
 

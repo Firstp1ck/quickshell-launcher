@@ -100,7 +100,7 @@ The checkout stays as committed, so an update of it does not meet a local change
   ```
 
   `repository` has to be set here. It makes Hyprland call the installed command, which sets up the bundled programs. For Super + Space, add `keys = "SUPER + SPACE"` to the same table.
-- The log of the running launcher is `qs log -p "$XDG_RUNTIME_DIR/quickshell-launcher-app/quickshell/launcher/shell.qml"`. This needs a `qs` on your computer, because the installed command does not show the log.
+- The log of the running launcher is `qs log -p "$XDG_RUNTIME_DIR/quickshell-launcher-app-$WAYLAND_DISPLAY/quickshell/launcher/shell.qml"`. This needs a `qs` on your computer, because the installed command does not show the log.
 
 The first two lines find the Hyprland file below `XDG_DATA_HOME`, where `--install` puts it when that variable holds an absolute path. The command is in `~/.local/bin` in both cases. To remove the launcher, follow [Remove it](#remove-it) and then run `~/.local/bin/quickshell-launcher --uninstall`.
 

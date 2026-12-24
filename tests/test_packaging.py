@@ -254,6 +254,16 @@ class InstanceTest(BundleTestCase):
         self.assertFalse(self.lives(first))
         self.assertTrue(self.lives(self.process()))
 
+    def test_every_display_has_an_instance_of_its_own(self):
+        self.succeed("start", WAYLAND_DISPLAY="wayland-1")
+        first = self.process()
+        (self.fake / "instance").unlink()  # The real qs finds none for another display.
+        self.succeed("start", WAYLAND_DISPLAY=str(self.runtime / "wayland-2"))
+        self.addCleanup(os.kill, first, signal.SIGKILL)
+        self.assertTrue(self.lives(first) and self.lives(self.process()))
+        self.assertEqual({path.name for path in self.runtime.glob("quickshell-launcher-app*")},
+                         {"quickshell-launcher-app-wayland-1", "quickshell-launcher-app-wayland-2"})
+
     def test_stop_and_status_before_the_first_start(self):
         self.assertEqual(self.run_bundle("status"), (1, "stopped\n", ""))
         self.succeed("stop")
@@ -350,9 +360,10 @@ class InstallTest(BundleTestCase):
 
     def test_the_installed_copy_installs_itself_again(self):
         first = self.install_first()
-        self.command.write_text("#!/bin/sh\n" + MARKER)
-        self.succeed("--install", program=self.data / "app/AppRun")
-        self.assert_only(first)
+        for damaged in ("", "root='\napp=", "root=\napp="):
+            self.command.write_text("#!/bin/sh\n" + MARKER + damaged)
+            self.succeed("--install", program=self.data / "app/AppRun")
+            self.assert_only(first)
         self.assert_runs_from(first)
 
     def test_an_update_that_fails_or_is_cut_off_changes_nothing(self):
@@ -393,7 +404,7 @@ class InstallTest(BundleTestCase):
         copy = self.data / self.installed()[1]
         self.command.unlink()
         (self.data / "app").unlink()
-        copy.rename(self.data / copy.name.replace("app-", "gone-"))
+        copy.rename(self.data / copy.name.replace("unpacked-", "removed-"))
         self.succeed("--uninstall")
         self.assertFalse(self.data.exists())
 
@@ -479,6 +490,7 @@ install.control = control""")
         self.assertEqual(set(names), {first, current})
         self.assertNotEqual(current, first)
         self.assertTrue((self.data / first / "AppRun").exists())
+        self.assertIn("still runs the old version", self.succeed("--install", XDG_RUNTIME_DIR=str(other)))
         # Without a session it is the same.
         self.succeed("--install", XDG_RUNTIME_DIR="")
         self.assertIn(first, self.installed()[0])
@@ -535,6 +547,19 @@ install.control = control""")
     def test_a_qs_that_does_not_run(self):
         self.check_damage(lambda copy: write_executable(copy / "usr/bin/qs", "#!/bin/sh\nexit 126\n"))
 
+    def test_a_copy_that_was_restored_only_in_part(self):
+        def damage(copy):
+            (copy / "AppRun").unlink()
+            (copy / ".quickshell-launcher").unlink()
+
+        self.install_first()
+        first = self.data / self.installed()[1]
+        damage(first)
+        self.succeed("--install")
+        self.assertNotEqual(self.installed()[1], first.name)
+        self.succeed("--version", program=self.command)
+        self.assertTrue(first.exists())  # Nothing says any more that all of it is ours.
+
     def test_a_copy_that_is_gone(self):
         self.check_damage(shutil.rmtree)
 
@@ -570,14 +595,14 @@ except install.InstallError as error:
     def test_two_installations_do_not_disturb_each_other(self):
         program = self.bundle / "usr/share/quickshell-launcher/install.py"
         program.write_text(re.sub(r"(?m)^LOCK_SECONDS = \d+", "LOCK_SECONDS = 1", program.read_text()))
-        write_text(self.data / "app-busy/.quickshell-launcher", MARKER)
+        write_text(self.data / "unpacked-appimage-busy/.quickshell-launcher", MARKER)
         other = os.open(self.data, os.O_RDONLY)
         try:
             fcntl.flock(other, fcntl.LOCK_EX)
             for option in ("--install", "--uninstall"):
                 with self.subTest(option):
                     self.assertIn("another installation or removal does not end", self.refuse(option))
-                    self.assertTrue((self.data / "app-busy").exists())
+                    self.assertTrue((self.data / "unpacked-appimage-busy").exists())
         finally:
             os.close(other)
         self.succeed("--install")
@@ -595,7 +620,7 @@ except install.InstallError as error:
     def test_a_marker_that_proves_nothing_protects_a_directory(self):
         elsewhere = self.root / "elsewhere"
         write_text(elsewhere, MARKER)
-        for folder in (self.data / "app", self.data / "app-foreign", self.data / "gone-foreign"):
+        for folder in (self.data / "app", self.data / "unpacked-appimage-foreign", self.data / "removed-appimage-foreign"):
             marker = folder / ".quickshell-launcher"
             for name, make in (("symlink", lambda: marker.symlink_to(elsewhere)),
                                ("other text", lambda: marker.write_text("of somebody else"))):
@@ -616,6 +641,27 @@ except install.InstallError as error:
                 self.assertEqual(path.read_text(), "of somebody else")
                 path.unlink()
 
+    def test_the_command_says_where_the_installation_is(self):
+        first = self.install_first()
+        other = str(self.root / "other data")
+        self.succeed("--install", XDG_DATA_HOME=other)
+        self.assertNotEqual(self.installed()[1], first)
+        self.assert_only()
+        self.assertFalse(Path(other).exists())
+        self.succeed("--uninstall", program=self.command, XDG_DATA_HOME=other)
+        self.assertFalse(self.data.exists() or self.command.exists())
+        # And the other way round, with characters that the shell and Python have to agree about.
+        odd = self.root / "it's $HOME"
+        self.succeed("--install", XDG_DATA_HOME=str(odd))
+        self.succeed("--uninstall", program=self.command)
+        self.assertFalse((odd / "quickshell-launcher").exists() or self.command.exists())
+
+    def test_a_data_directory_that_is_a_dangling_symlink_is_made(self):
+        self.data.parent.mkdir(parents=True)
+        self.data.symlink_to(self.root / "elsewhere")
+        self.succeed("--install")
+        self.assert_only()
+
     def test_a_data_directory_behind_a_symlink_stays(self):
         elsewhere = self.root / "elsewhere"
         elsewhere.mkdir()
@@ -634,7 +680,7 @@ except install.InstallError as error:
         self.assertTrue(self.data.exists())
 
     def test_a_symlink_to_a_directory_of_others_is_not_ours(self):
-        for name in ("app-development", "app-abcdefgh"):
+        for name in ("app-development", "app-frontend"):
             with self.subTest(name):
                 write_text(self.data / name / "file", "of somebody else")
                 (self.data / "app").symlink_to(name)

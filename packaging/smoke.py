@@ -68,7 +68,6 @@ class Smoke:
         for path in (self.home, self.runtime, self.started, root / "applications", root / "bin"):
             path.mkdir(mode=0o700)
         self.menus = list(MENUS)
-        self.config = self.runtime / "quickshell-launcher-app/quickshell/launcher/shell.qml"
         self.command = self.home / ".local/bin/quickshell-launcher"
         self.app = self.home / ".local/share/quickshell-launcher/app"
         for name in ("smoke-application", "smoke-terminal", "xdg-open", "wpctl"):
@@ -101,6 +100,7 @@ class Smoke:
         sockets = wait(lambda: [path.name for path in self.runtime.glob("wayland-*") if path.suffix != ".lock"],
                        "sway opened its socket")
         self.env["WAYLAND_DISPLAY"] = sockets[0]
+        self.config = self.runtime / f"quickshell-launcher-app-{sockets[0]}/quickshell/launcher/shell.qml"
         # Without a keyboard no window gets the focus, and wtype takes its own away after every call. This one only waits.
         self.keyboard = subprocess.Popen(["wtype", "-s", "3600000", "x"], env=self.env, stdin=subprocess.DEVNULL)
 
@@ -244,7 +244,7 @@ class Smoke:
     def files_and_quick_actions(self):
         assert "File index refreshed" in self.run(self.command, "refresh-data", status=1)  # 1: offline, no rates.
         index = (self.home / ".cache/quickshell-launcher/files.index").read_bytes().split(b"\0")
-        assert os.fsencode(self.document) in index and not [path for path in index if b"/quickshell-launcher/app-" in path]
+        assert os.fsencode(self.document) in index and not [path for path in index if b"-appimage-" in path]
         self.run(self.command, "open")
         self.shows("main")
         self.open_menu("files")

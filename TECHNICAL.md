@@ -169,10 +169,10 @@ On its first start, or when you run `import-wofi`, the launcher copies histories
 | `${XDG_CACHE_HOME:-~/.cache}/quickshell-launcher/` | `files.index`, `files-roots.json`, `files.lock`, `exchange-rates.json`, `repositories.json` |
 | `${XDG_STATE_HOME:-~/.local/state}/quickshell-launcher/` | `submenu-usage.json`, `path-history.json`, `history.lock`, `import.json`, `import.lock` |
 | `${XDG_DATA_HOME:-~/.local/share}/recently-used.xbel` | Desktop recent files, read-only, merged with `path-history.json` up to 100 existing paths |
-| `${XDG_DATA_HOME:-~/.local/share}/quickshell-launcher/app` | Symlink to the installed copy, a directory `app-<random>` beside it, both created by `--install` |
+| `${XDG_DATA_HOME:-~/.local/share}/quickshell-launcher/app` | Symlink to the installed copy, a directory `unpacked-appimage-<random>` beside it, both created by `--install` |
 | `~/.local/bin/quickshell-launcher` | Wrapper command created by `--install` |
 | `$XDG_RUNTIME_DIR/quickshell-launcher.lock` | Lock file preventing concurrent starts or stops |
-| `$XDG_RUNTIME_DIR/quickshell-launcher-app` | Runtime copy of the interface and helper used by the AppImage |
+| `$XDG_RUNTIME_DIR/quickshell-launcher-app-$WAYLAND_DISPLAY` | Runtime copy of the interface and helper used by the AppImage, one for each display |
 
 ### Network access
 
@@ -199,7 +199,7 @@ To update an installed AppImage, download the new version, verify its `.sha256` 
 
 If a step fails, the old version stays installed, and a launcher that was running is started again. If `--install` is cut off, the old version stays installed too. Run `--install` again in that case, which also removes what was left. Histories, caches and settings stay untouched.
 
-If a launcher in another session of yours still runs from the old version, that version stays on disk until a later `--install`.
+If a launcher in another session of yours still runs from the old version, that version stays on disk until a later `--install`. An update also stays in the directory of the first installation when `XDG_DATA_HOME` has changed since. Use `--uninstall` and `--install` to move it.
 
 To roll back, run `--install` from a previous AppImage file.
 
@@ -229,7 +229,7 @@ qs log -p ~/quickshell-launcher/quickshell/launcher/shell.qml
 For an installed AppImage, run the following if `qs` is installed on your system:
 
 ```bash
-qs log -p "$XDG_RUNTIME_DIR/quickshell-launcher-app/quickshell/launcher/shell.qml"
+qs log -p "$XDG_RUNTIME_DIR/quickshell-launcher-app-$WAYLAND_DISPLAY/quickshell/launcher/shell.qml"
 ```
 
 ## Further reading

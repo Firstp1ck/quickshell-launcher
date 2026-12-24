@@ -559,7 +559,7 @@ def refresh_file_index(cancelled=None):
                 "--exclude", ".git", "--exclude", ".cache", "--exclude", "node_modules",
                 "--exclude", ".venv", "--exclude", "Trash",
                 # The copies that packaging/install.py makes. Their random names would match by chance.
-                "--exclude", "**/quickshell-launcher/app-????????", "--exclude", "**/quickshell-launcher/gone-????????",
+                "--exclude", "unpacked-appimage-????????", "--exclude", "removed-appimage-????????",
                 "--", ".", *roots]
         with tempfile.NamedTemporaryFile(dir=paths.cache, delete=False) as output:
             temporary = Path(output.name)

@@ -1,6 +1,6 @@
 """--install, --uninstall and --version of the AppImage: one unpacked copy and one command, for one user.
 
-Every copy has a directory of its own, `app-<random>`, which is complete before anything uses it and never changes
+Every copy has a directory of its own, `unpacked-appimage-<random>`, which is complete before anything uses it and never changes
 afterwards. The symlink `app` says which one is installed. Moving it is the one step that installs a version, so an
 installation that fails or is cut off before leaves the old version as it was. A launcher keeps the copy it runs from.
 """
@@ -28,6 +28,8 @@ MARKER = "# Managed by Quickshell Launcher\n"
 SHELL_MARKER = "#!/bin/sh\n" + MARKER
 # This file in a directory says that the whole directory may be removed.
 FOLDER_MARKER = ".quickshell-launcher"
+# The names of the copies, and of those that are about to be removed. backend/engine.py leaves both out of the file index.
+USED, GONE = "unpacked-appimage-", "removed-appimage-"
 CONTROL_SECONDS = 60  # Longer than the limits inside bin/quickshell-launcher together.
 CHECK_SECONDS = 20
 LOCK_SECONDS = 60
@@ -46,6 +48,23 @@ def data_folder():
 
 def command_path():
     return Path.home() / ".local/bin/quickshell-launcher"
+
+
+def installation_folder():
+    """Return the directory of the installation that the command leads to, or else the one for a new installation.
+
+    XDG_DATA_HOME can differ between a terminal and the desktop, and may have changed since.
+    """
+    if owned_command():
+        text = command_path().read_text(errors="surrogateescape")
+        if found := re.search(r"^root=(.*)\napp=", text, re.DOTALL | re.MULTILINE):
+            try:
+                folder = Path(*shlex.split(found[1]))
+            except ValueError:  # Somebody changed the file.
+                return data_folder()
+            if folder.is_absolute() and owned_link(folder / "app"):
+                return folder
+    return data_folder()
 
 
 def exists(path):
@@ -71,11 +90,8 @@ def owned_folder(path):
 
 
 def owned_link(path):
-    """Tell whether this is our symlink, also when the copy it leads to is gone."""
-    if not path.is_symlink() or not re.fullmatch(r"app-[a-z0-9_]{8}", os.readlink(path)):
-        return False
-    copy = path.with_name(os.readlink(path))
-    return owned_folder(copy) or not exists(copy)
+    """Tell whether this is our symlink. The name has to do, because the copy itself may be damaged or gone."""
+    return path.is_symlink() and re.fullmatch(USED + "[a-z0-9_]{8}", os.readlink(path)) is not None
 
 
 def lock_within(descriptor, deadline, path, advice=""):
@@ -219,8 +235,7 @@ def end_launchers(belongs):
 
 
 def copies(root):
-    """Return our copies. One that is called `gone-` instead of `app-` was about to be removed."""
-    return [path for path in (*root.glob("app-*"), *root.glob("gone-*")) if owned_folder(path)]
+    return [path for path in (*root.glob(USED + "*"), *root.glob(GONE + "*")) if owned_folder(path)]
 
 
 def remove_folder(path):
@@ -236,8 +251,8 @@ def remove_folder(path):
 
 def names(copy):
     """Return the name that a copy is used under and the one that it is removed under."""
-    end = copy.name.split("-", 1)[1]
-    return copy.with_name(f"app-{end}"), copy.with_name(f"gone-{end}")
+    end = copy.name.rpartition("-")[2]
+    return copy.with_name(USED + end), copy.with_name(GONE + end)
 
 
 def remove_unused(root):
@@ -256,21 +271,21 @@ def remove_unused(root):
             gone.rename(used)
 
 
-def command_text(root):
-    return SHELL_MARKER + f"""root={shlex.quote(str(root))}
+def command_text(folder):
+    return SHELL_MARKER + f"""root={shlex.quote(str(folder))}
 app=$(CDPATH='' cd -P -- "$root/app" 2>/dev/null && pwd -P) && [ -x "$app/AppRun" ] && exec "$app/AppRun" "$@"
 echo "quickshell-launcher: the installation in $root is damaged; install the AppImage again" >&2
 exit 1
 """
 
 
-def write_command(root):
+def write_command(folder):
     path = command_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=".quickshell-launcher-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w") as stream:
-            stream.write(command_text(root))
+            stream.write(command_text(folder))
         os.chmod(name, 0o755)
         os.replace(name, path)
     finally:
@@ -309,8 +324,9 @@ def start_from(copy):
     raise InstallError("The old version was started again and again.")
 
 
-def activate(root, copy):
+def activate(folder, copy):
     """Install a finished copy. A running launcher has to run from it first. Tell whether there was one."""
+    root = copy.parent
     app, had_command = root / "app", exists(command_path())
     try:
         ran = end_launchers(of_this_session)
@@ -319,7 +335,7 @@ def activate(root, copy):
     try:
         if ran:
             start_from(copy)
-        write_command(root)
+        write_command(folder)
         os.sync()  # A power failure must not leave a command that leads to empty files.
         switch(root, copy)
     except (InstallError, OSError) as error:
@@ -337,14 +353,14 @@ def activate(root, copy):
     return ran
 
 
-def install(bundle):
+def install(bundle, folder):
     """Install or update. Tell whether a running launcher was replaced and started again."""
-    root = data_folder().resolve()
+    root = folder.resolve()
     refuse_foreign_files(root)
     if (root / "app").resolve() == bundle:
-        write_command(root)
+        write_command(folder)
         return False
-    copy = Path(tempfile.mkdtemp(prefix="app-", dir=root))
+    copy = Path(tempfile.mkdtemp(prefix=USED, dir=root))
     try:
         # What takes long or can fail for lack of space comes before the running launcher is ended.
         (copy / FOLDER_MARKER).write_text(MARKER)
@@ -352,7 +368,7 @@ def install(bundle):
         if problem := control(copy, "--check", CHECK_SECONDS):
             raise InstallError(f"Nothing was changed, because the new version does not work here. {problem}")
         on_end_signals(keep_going)
-        return activate(root, copy)
+        return activate(folder, copy)
     finally:
         on_end_signals(keep_going)
         if not (copy / FOLDER_MARKER).exists():
@@ -364,8 +380,8 @@ def install(bundle):
                   file=sys.stderr)
 
 
-def uninstall():
-    root = data_folder().resolve()
+def uninstall(folder):
+    root = folder.resolve()
     refuse_foreign_files(root)
     if not exists(root / "app") and not exists(command_path()) and not copies(root):
         raise InstallError(f"There is no installation in {root}.")
@@ -383,7 +399,7 @@ def uninstall():
         end_launchers(of_copy(used))  # A key press can have started one a moment ago.
         remove_folder(gone)
     # Where a symlink leads, the directory was there before the launcher.
-    if not data_folder().is_symlink():
+    if not folder.is_symlink():
         remove_if_empty(root)
 
 
@@ -399,22 +415,27 @@ def main(arguments):
     if len(arguments) != 1:
         print(f"quickshell-launcher: {arguments[0]} takes no arguments", file=sys.stderr)
         return 2
+    folder = installation_folder()
     if arguments == ["--version"]:
         print(__version__)
     elif arguments == ["--check"]:
         check()
     elif arguments == ["--install"]:
         on_end_signals(interrupt)
-        with only_one(data_folder()):
-            restarted = install(Path(os.environ["APPDIR"]).resolve())
+        with only_one(folder.resolve()):
+            restarted = install(Path(os.environ["APPDIR"]).resolve(), folder)
+            others = launchers(lambda variables: Path(variables["APPDIR"]).parent == folder.resolve()
+                               and Path(variables["APPDIR"]) != (folder / "app").resolve())
         print(f"Installed Quickshell Launcher {__version__}: {command_path()}")
         if restarted:
             print("The running launcher was replaced and started again.")
+        if others:
+            print("A launcher in another session still runs the old version until it is stopped and started there.")
         if str(command_path().parent) not in os.environ["PATH"].split(":"):
             print(f"{command_path().parent} is not in your PATH, so call the command with its whole path.")
     elif arguments == ["--uninstall"]:
-        with only_one(data_folder()):
-            uninstall()
+        with only_one(folder.resolve()):
+            uninstall(folder)
         print("Removed Quickshell Launcher. Histories, caches and settings were kept.")
     return 0
 
