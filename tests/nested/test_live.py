@@ -68,8 +68,7 @@ class LiveTestCase(unittest.TestCase):
         cls.session.remove()
 
     def setUp(self):
-        for entry in self.home.iterdir():
-            shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+        self.clear_home()
         self.build_home()
         self.environment = {
             "PATH": f"{self.home / 'bin'}:{os.environ['PATH']}",
@@ -81,6 +80,15 @@ class LiveTestCase(unittest.TestCase):
             "LAUNCHER_REPO_ROOT": str(self.home / "repos"),
         }
         self.addCleanup(self.end_launcher)
+
+    def clear_home(self):
+        # The compositors of the session, and a launcher that is still ending, write their shader
+        # caches at any time; removing those while they are written fails.
+        entries = [entry for entry in self.home.iterdir() if entry.name != ".cache"]
+        if (cache := self.home / ".cache").is_dir():
+            entries += [entry for entry in cache.iterdir() if not entry.name.startswith("mesa_shader_cache")]
+        for entry in entries:
+            shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
 
     def build_home(self):
         system = self.home / "system"
