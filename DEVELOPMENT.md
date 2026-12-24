@@ -29,7 +29,7 @@ Every step is a command of `./dev.sh`. The script looks for `qmllint` and `qmlte
 | Command | What it does | What it needs |
 | --- | --- | --- |
 | `lint` | Checks the QML files, the two shell scripts `dev.sh` and `bin/quickshell-launcher`, and the Python syntax | Both `qmllint` of Qt 6 and `shellcheck`. Skipped as a whole when either is missing |
-| `test` | Runs all Python tests except the nested ones | `bash`, Python 3.12+ with PyGObject, `fzf` 0.68.0+ and `fd` or `fdfind`. Fails without them and never ends with status 77. Tests that need `qalc`, `lua`, `qs` or `/usr/share/applications/btop.desktop` skip individually when missing |
+| `test` | Runs all Python tests except the nested ones | `bash`, Python 3.12+ with PyGObject, `fzf` 0.68.0+, `jq` and `fd` or `fdfind`. Fails without them and never ends with status 77. Tests that need `qalc`, `lua`, `qs` or `/usr/share/applications/btop.desktop` skip individually when missing |
 | `qml-test` | Tests the interface without a window | `qmltestrunner` of Qt 6 |
 | `render <folder>` | Draws the interface in every state to PNG files | `qmltestrunner` of Qt 6 |
 | `nested-smoke` | Checks that the nested session itself works | The tools of the nested session. Fails, and is not skipped, when `/dev/dri` has no render node |
