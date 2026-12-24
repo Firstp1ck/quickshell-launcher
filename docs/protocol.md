@@ -69,7 +69,9 @@ What a row does:
 | `app`, `path`, `web`, `repo`, `action` | starts or opens, then `close` | `text` with the completion if the row has one, else `none` |
 | `message` | `none` | `none` |
 
-A failing action (a path or repository that no longer exists, an expired clipboard entry, a program that cannot be started) gives `error` and the window stays open.
+A failing action (a path or repository that no longer exists, a clipboard entry that expired or changed, a program that cannot be started) gives `error` and the window stays open.
+
+A clipboard row is copied only while the history still holds, under the row's number, the text the row was built from. The helper keeps a digest of that text with the row, keyed with a secret that exists only in its process; neither leaves the helper. An entry whose text is another one by now gives the error "This clipboard entry has changed; search again", a missing one "This clipboard entry has expired; search again".
 
 When the path of a file row no longer exists, the helper sends `changed` for `files` after the error, so the row leaves the list on screen. From then on, until the helper ends, file queries leave out matches that no longer exist: the index is behind the disk, and an index younger than five minutes is not rebuilt at an opening.
 
@@ -126,6 +128,8 @@ Sent once after start, before anything else.
 
 The complete result of one query, in display order. An empty result is sent as one `message` row, never as an empty list. QML selects the first row that is not a `message` row, which need not be the first row, and nothing if there is none.
 
+In `files`, a text that is exactly a path of the index lists that path first, ahead of the fuzzy matches, so Tab and then Enter open the completed path. Only such a text reads the index a second time.
+
 The row "Building file suggestions…" is sent only while a build of the file index is pending or running. If the index is missing or was built for other search roots and no build runs, a file query starts one: at most one per opening on top of the opening's own check, and none after a build that failed during it. After that the row is "File suggestions unavailable", with "Reopen to try again" and the reason in its detail, until the index is usable again or the launcher is reopened.
 
 | Field | Meaning |
@@ -162,7 +166,7 @@ The answer to `activate`.
 | `mode` | Pushes the current `(mode, text, placeholder, back)` and enters `mode` with `text`, `placeholder` and the `back` label. The helper has already recorded the use of the menu. |
 | `text` | Replaces the text field with `text`, cursor at the end, and queries again, also when `text` equals what the field already holds. |
 | `close` | Hides the window. The action has been started or handed to its adapter. For a quick action the helper writes this event first and then starts a detached child that waits 0.2 s before it runs the command, so the window is gone when a screenshot or picker starts. |
-| `error` | Stays open and shows `message` in the status line as an error. |
+| `error` | Stays open and shows `message` in the status line as an error, until the user changes the text or the mode. A refresh of the rows does not end it. |
 | `none` | Nothing. |
 
 QML applies an effect only if `session` is the open session and `gen` is the generation of the activation it waits for. Going back ends that wait: Enter works in the earlier mode as soon as its rows are there, and a late `mode`, `text`, `error` or `none` of the activation that was left is ignored. Its late `close` still hides the window, because the action has started and may need the screen; a `close` for any other generation is ignored.
@@ -177,7 +181,7 @@ Going back is done by QML alone: it pops the stack, restores the earlier mode wi
 {"event": "status", "text": "Offline · using cached rates; connect and press Enter/Tab to retry missing rates", "tone": "warning"}
 ```
 
-Replaces the status line until the next mode change. `tone` is `info`, `warning` or `error`. An empty `text` restores the default hint of the mode.
+Replaces the status line until the next mode change; unlike the message of an `error` effect it stays while the user types. `tone` is `info`, `warning` or `error`. An empty `text` restores the default hint of the mode.
 
 ### `changed`
 
