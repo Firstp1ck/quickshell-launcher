@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -23,8 +24,11 @@ MARKER = "# Managed by Quickshell Launcher\n"
 SHELL_MARKER = "#!/bin/sh\n" + MARKER
 # This file in a directory says that the whole directory may be removed.
 FOLDER_MARKER = ".quickshell-launcher"
+# This file in a staging directory has the inode of the new copy, from before the swap until the new copy runs.
+PENDING = "pending"
 CONTROL_SECONDS = 40  # Longer than the limits inside bin/quickshell-launcher together.
 LOCK_SECONDS = 60
+END_SECONDS = 5
 RENAME_EXCHANGE = 2  # From linux/fs.h, for renameat2.
 AT_FDCWD = -100
 
@@ -73,6 +77,9 @@ def lock_within(descriptor, deadline):
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.1)
+        except OSError as error:
+            raise InstallError(f"Nothing was changed, because the file system does not allow a lock: {error}. "
+                               "Set XDG_DATA_HOME to a directory on a local disk") from error
 
 
 def is_open_at(descriptor, path):
@@ -187,6 +194,12 @@ def stop_running(app, bundle, lock):
         # Asked in any case, because an instance that still loads counts as stopped there.
         status, _, errors = control(each, "stop", lock)
         if not status:
+            # qs may know nothing of an instance whose process is still there.
+            deadline = time.monotonic() + END_SECONDS
+            while instance_is_left():
+                if time.monotonic() >= deadline:
+                    raise InstallError("Nothing was changed, because the process of the running launcher does not end")
+                time.sleep(0.1)
             return not stopped
         if "qs was not found" not in errors:
             problem = errors
@@ -216,10 +229,15 @@ def end_staging(app, staged):
     remove_folder(staged)
 
 
-def recover(root):
-    """Finish what interrupted runs left behind. The caller holds the lock, so none of it is still in use."""
+def recover(root, staged=None):
+    """Undo what interrupted runs left behind, except for the staging directory of this one.
+
+    The caller holds both locks and no launcher runs, so none of it is still in use.
+    """
     for left in root.glob(".app-*"):
-        if owned_folder(left):
+        if left != staged and owned_folder(left):
+            if regular_file(left / PENDING):
+                put_back(root / "app", left)
             end_staging(root / "app", left)
 
 
@@ -230,7 +248,14 @@ def staging(root):
 
 
 def command_text(app):
-    return SHELL_MARKER + f'exec {shlex.quote(str(app / "AppRun"))} "$@"\n'
+    """Return the command. It also finds the old copy when an update was cut off between moving the two."""
+    return SHELL_MARKER + f"""root={shlex.quote(str(app.parent))}
+for each in "$root"/app "$root"/.app-*/old; do
+    if [ -f "$each/{FOLDER_MARKER}" ] && [ -x "$each/AppRun" ]; then exec "$each/AppRun" "$@"; fi
+done
+echo "quickshell-launcher: the installation in $root is incomplete; install the AppImage again" >&2
+exit 1
+"""
 
 
 def write_command(text):
@@ -269,9 +294,10 @@ def put_in_place(app, staged):
     (staged / "new").rename(app)
 
 
-def put_back(app, staged, new):
-    """Undo `put_in_place`, wherever it stopped. `new` is the result of stat for the new copy."""
-    if exists(app) and os.path.samestat(app.stat(), new):
+def put_back(app, staged):
+    """Undo `put_in_place`, wherever it stopped."""
+    # Not the device too, because some file systems get another number after every boot.
+    if exists(app) and str(app.stat().st_ino) == (staged / PENDING).read_text():
         if exists(staged / "new"):
             if exchange(staged / "new", app):
                 return
@@ -289,20 +315,42 @@ def start_again(app, lock):
         return False
 
 
+def interrupt(*_):
+    raise KeyboardInterrupt
+
+
+def keep_going(*_):
+    """Do nothing. The launcher that `replace` starts would inherit SIG_IGN, but not this."""
+
+
+def on_end_signals(action):
+    """Set what happens when the user presses Ctrl+C or closes the terminal, or when the session ends."""
+    for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(each, action)
+
+
 def replace(app, staged, bundle, lock):
     """Swap the copies while no launcher can start, and undo everything when a step fails."""
-    new = (staged / "new").stat()
     command = command_path().read_text() if exists(command_path()) else None
     restart = stop_running(app, bundle, lock)
+    recover(app.parent, staged)
     try:
+        on_end_signals(interrupt)
+        # Moved to its name as a whole, so `recover` never reads half of it.
+        (staged / "pending.new").write_text(str((staged / "new").stat().st_ino))
+        (staged / "pending.new").rename(staged / PENDING)
         put_in_place(app, staged)
         write_command(command_text(app))
         if restart:
             status, _, errors = control(app, "start", lock)
             if status:
                 raise InstallError(f"The new version did not start. {errors}")
+        on_end_signals(keep_going)
+        (staged / PENDING).unlink()
     except (Exception, KeyboardInterrupt) as error:
-        put_back(app, staged, new)
+        on_end_signals(keep_going)
+        if exists(staged / PENDING):
+            put_back(app, staged)
         if command is None:
             command_path().unlink(missing_ok=True)
         elif command_path().read_text() != command:
@@ -320,7 +368,6 @@ def install(bundle):
     root = data_folder()
     app = root / "app"
     refuse_foreign_files()
-    recover(root)
     if app.resolve() == bundle:
         write_command(command_text(app))
         return False
@@ -339,11 +386,11 @@ def uninstall(bundle):
     root = data_folder()
     app = root / "app"
     refuse_foreign_files()
-    recover(root)
     if not exists(app) and not exists(command_path()):
         raise InstallError(f"There is no installation in {root}.")
     with no_starts() as lock:
         stop_running(app, bundle, lock)
+        recover(root)
         command_path().unlink(missing_ok=True)
         if exists(app):
             # Moved first, because an interrupted removal could take the marker and leave the rest. Not to `old`, which

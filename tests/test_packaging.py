@@ -286,6 +286,14 @@ class InstallTest(BundleTestCase):
                                    "QUICKSHELL_LAUNCHER_SERVED": str(self.served)},
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
 
+    def play_instance(self):
+        """Run a process with the marks of a launcher, which the fake qs knows nothing of."""
+        instance = subprocess.Popen(["sleep", "60"], env={"PATH": "/usr/bin:/bin", "QUICKSHELL_LAUNCHER_START": "1",
+                                                           "QUICKSHELL_LAUNCHER_SERVED": str(self.served)})
+        self.addCleanup(instance.wait, 10)
+        self.addCleanup(instance.kill)
+        wait_until(lambda: b"SERVED" in Path(f"/proc/{instance.pid}/environ").read_bytes(), message="no instance")
+
     def installed_before(self):
         self.succeed("--install")
         write_text(self.data / "app/before", "")
@@ -368,6 +376,50 @@ install.exchange = swap_and_end""")
         self.succeed("--install")
         self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
 
+    def test_a_closed_terminal_undoes_the_update(self):
+        self.installed_before()
+        for atomic in (True, False):
+            for name in ("SIGHUP", "SIGTERM", "SIGINT"):
+                with self.subTest(name, atomic=atomic):
+                    done = self.install_with(f"import signal; atomic = {atomic}; "
+                                             f"before_command = lambda: os.kill(os.getpid(), signal.{name})")
+                    self.assertIn("It was interrupted", done.stderr)
+                    self.assert_old_installation()
+
+    def test_the_old_copy_stays_until_the_new_one_has_proven_itself(self):
+        self.installed_before()
+        self.assertEqual(self.install_with("before_command = lambda: os._exit(9)").returncode, 9)
+        self.assertFalse((self.data / "app/before").exists())
+        self.install_with("before_command = lambda: fail()")
+        self.assert_old_installation()
+
+    def test_the_command_finds_the_old_copy_between_two_renames(self):
+        self.installed_before()
+        self.succeed("start", program=self.command)
+        self.assertEqual(self.install_with("atomic = False; at_swap = lambda: os._exit(9)").returncode, 9)
+        self.assertFalse((self.data / "app").exists())
+        self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
+        self.succeed("start", program=self.command)
+        self.succeed("--uninstall", program=self.command)
+        self.assertFalse(self.command.exists() or self.data.exists() or (self.fake / "instance").exists())
+
+    def test_a_command_without_any_copy_says_so(self):
+        self.succeed("--install")
+        shutil.rmtree(self.data / "app")
+        self.assertEqual(self.run_bundle("toggle", program=self.command)[0], 1)
+        self.assertIn("install the AppImage again", self.run_bundle("toggle", program=self.command)[2])
+
+    def test_a_process_that_qs_has_forgotten_prevents_changes(self):
+        self.installed_before()
+        self.succeed("start", program=self.command)
+        self.play_instance()
+        for option in ("--install", "--uninstall"):
+            with self.subTest(option):
+                status, _, errors = self.run_bundle(option)
+                self.assertEqual(status, 1)
+                self.assertIn("process of the running launcher does not end", errors)
+                self.assertTrue((self.data / "app/before").exists() and self.command.exists())
+
     def test_no_launcher_starts_during_the_swap(self):
         self.installed_before()
         problem = ("import subprocess; before_command = lambda: print(subprocess.run(['flock', '-n', "
@@ -402,11 +454,7 @@ install.exchange = swap_and_end""")
     def test_a_launcher_that_no_qs_can_reach_prevents_changes(self):
         self.installed_before()
         self.succeed("start", program=self.command)
-        instance = subprocess.Popen(["sleep", "60"], env={"PATH": "/usr/bin:/bin", "QUICKSHELL_LAUNCHER_START": "1",
-                                                           "QUICKSHELL_LAUNCHER_SERVED": str(self.served)})
-        self.addCleanup(instance.wait, 10)
-        self.addCleanup(instance.kill)
-        wait_until(lambda: b"SERVED" in Path(f"/proc/{instance.pid}/environ").read_bytes(), message="no instance")
+        self.play_instance()
         for bundle in (self.bundle, self.data / "app"):
             write_executable(bundle / "usr/bin/qs", "#!/bin/sh\nexit 127\n")
         for option in ("--install", "--uninstall"):
