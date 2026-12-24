@@ -1,0 +1,39 @@
+{
+  "about": "A path that has disappeared. The launcher stays open.",
+  "steps": [
+    {"do": "show"},
+    {"send": {"op": "open", "session": 1}},
+    {"receive": {"event": "rows", "session": 1, "gen": 0, "rows": [
+      {"kind": "submenu", "title": "Find files and directories"},
+      {"kind": "submenu", "title": "Search the web"},
+      {"kind": "submenu", "title": "Convert currencies and units"},
+      {"kind": "submenu", "title": "Calculate"},
+      {"kind": "submenu", "title": "Clipboard history"},
+      {"kind": "submenu", "title": "Repositories"},
+      {"kind": "submenu", "title": "Quick actions"},
+      {"kind": "app", "title": "Archive Box", "detail": "Create and extract archives", "icon": "archive-box"},
+      {"kind": "app", "title": "Blue Notebook", "detail": "Take notes in plain text", "icon": "blue-notebook"},
+      {"kind": "app", "title": "Cedar Mail", "detail": "Read and write email", "icon": "cedar-mail"},
+      {"kind": "app", "title": "Drift Player", "icon": "drift-player"},
+      {"kind": "app", "title": "Ember Terminal", "detail": "Command line", "icon": "/home/robin/.local/share/icons/ember.png"},
+      {"kind": "app", "title": "Fern Paint", "detail": "Draw and edit pictures"},
+      {"kind": "app", "title": "Glass Browser", "detail": "Browse the web", "icon": "glass-browser"},
+      {"kind": "app", "title": "Harbor Files", "detail": "Manage files and folders", "icon": "harbor-files"},
+      {"kind": "app", "title": "Iris Photos", "detail": "View and sort photos", "icon": "iris-photos"},
+      {"kind": "app", "title": "Juniper Calendar", "detail": "Plan your days", "icon": "juniper-calendar"}
+    ]}},
+    {"do": "click", "row": 0},
+    {"send": {"op": "activate", "session": 1, "gen": 0, "row": 0, "key": "enter"}},
+    {"receive": {"event": "effect", "session": 1, "gen": 0, "effect": "mode", "mode": "files", "text": "", "placeholder": "Files and directories: type a fuzzy name…", "back": "← Back"}},
+    {"send": {"op": "query", "session": 1, "gen": 1, "mode": "files", "text": ""}},
+    {"receive": {"event": "rows", "session": 1, "gen": 1, "rows": [
+      {"kind": "path", "title": "File: report.pdf", "detail": "/home/robin/Documents/report.pdf"},
+      {"kind": "path", "title": "Directory: reports", "detail": "/home/robin/Documents/work/reports"},
+      {"kind": "path", "title": "File: quarterly-report-draft.odt", "detail": "/home/robin/Documents/work/2031/finance/quarterly/drafts/for-review/quarterly-report-draft.odt"},
+      {"kind": "path", "title": "File: .reportrc", "detail": "/home/robin/.config/reporter/.reportrc"}
+    ]}},
+    {"do": "key", "key": "Return"},
+    {"send": {"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "enter"}},
+    {"receive": {"event": "effect", "session": 1, "gen": 1, "effect": "error", "message": "This path no longer exists; reopen to refresh suggestions"}}
+  ]
+}
