@@ -84,27 +84,37 @@ class SnippetTest(unittest.TestCase):
     def test_the_lines_of_the_guide_run_the_checkout_they_name(self):
         # Pasted as they are, on a machine where the checkout is somewhere else than the author's.
         self.checkout(self.root / "home" / CHECKOUT)
-        lines = self.play(guide_block("dofile"), "DP-1", home=self.root / "home")
+        lines = self.play(guide_block("launcher_checkout"), "DP-1", home=self.root / "home")
         self.assertEqual(lines[0], "bind SUPER + ALT + SPACE")
         self.assertEqual(self.called(lines), [["toggle", "DP-1"], ["start"], ["refresh-data"]])
 
     def test_a_missing_checkout_only_gives_a_hint(self):
-        [hint, loaded] = self.play(guide_block("dofile"), home=self.root / "empty")
+        [hint, loaded] = self.play(guide_block("launcher_checkout"), home=self.root / "empty")
         self.assertRegex(hint, f"^notification .*empty/{CHECKOUT}/hypr/launcher.lua")
         self.assertEqual(loaded, "loaded")
 
     def test_a_configuration_chooses_the_keys_without_a_change_to_the_file(self):
         self.checkout(self.root / "home" / CHECKOUT)
-        lines = self.play(guide_block("keys =") + guide_block("dofile"), home=self.root / "home")
+        lines = self.play(guide_block("keys =") + guide_block("launcher_checkout"), home=self.root / "home")
         self.assertEqual(lines[0], "bind SUPER + SPACE")
 
     def test_a_configuration_can_name_another_checkout(self):
         self.checkout(self.root / "home" / CHECKOUT)
         other = self.checkout(self.root / "other")
         (self.root / "home" / CHECKOUT / "bin/quickshell-launcher").unlink()
-        lines = self.play(f'QUICKSHELL_LAUNCHER = {{ repository = "{other}" }}\n' + guide_block("dofile"),
+        lines = self.play(f'QUICKSHELL_LAUNCHER = {{ repository = "{other}" }}\n' + guide_block("launcher_checkout"),
                           "DP-1", home=self.root / "home")
         self.assertEqual(self.called(lines)[0], ["toggle", "DP-1"])
+
+    def test_the_lines_for_the_appimage_run_the_installed_command(self):
+        # --install leaves the command in ~/.local/bin and this file deep below ~/.local/share. The copy of the
+        # command beside the file must not run: only the installed one sets up the bundled programs.
+        home = self.root / "home"
+        write_text(home / ".local/share/quickshell-launcher/app/usr/share/quickshell-launcher/hypr/launcher.lua", SNIPPET)
+        write_executable(home / ".local/bin/quickshell-launcher", RECORDER)
+        lines = self.play(guide_block("launcher_home"), "DP-1", home=home)
+        self.assertEqual(self.called(lines), [["toggle", "DP-1"], ["start"], ["refresh-data"]])
+        self.assertIn(f"exec '{home}/.local/bin/quickshell-launcher' start", lines)
 
     def test_a_file_loaded_by_a_relative_path_says_what_to_do(self):
         self.checkout(self.root / "home" / CHECKOUT)

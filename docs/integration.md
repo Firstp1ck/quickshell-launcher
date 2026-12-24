@@ -4,7 +4,7 @@ This guide puts the launcher on a key in Hyprland. It can run next to the launch
 
 The steps are for Hyprland 0.57 or newer with the Lua configuration, where `~/.config/hypr/hyprland.lua` is the entry point. Only this setup is tested. With a `hyprland.conf` you can bind `bin/quickshell-launcher toggle` to a key yourself. The launcher then opens on the monitor the compositor chooses, not on the one under the pointer.
 
-The examples assume the checkout in `~/quickshell-launcher`. Use your own path where it differs.
+The examples assume the checkout in `~/quickshell-launcher`. Use your own path where it differs. If you installed the AppImage, read [With the installed AppImage](#with-the-installed-appimage) first.
 
 ## Before you start
 
@@ -80,6 +80,28 @@ Hyprland runs every binding of a combination. If another launcher is on Super + 
 3. Press Super + Space. Only this launcher opens, and a second press closes it.
 
 The checkout stays as committed, so an update of it does not meet a local change. The same table takes `repository`, the path of a checkout to run instead of the one `launcher.lua` lies in.
+
+## With the installed AppImage
+
+`--install` of the AppImage puts the command in `~/.local/bin/quickshell-launcher` and the Hyprland file below `~/.local/share/quickshell-launcher/app/`. There is no checkout, so the paths in this guide change as follows.
+
+- Use `~/.local/bin/quickshell-launcher` wherever the guide writes `~/quickshell-launcher/bin/quickshell-launcher`.
+- Skip the check of the programs under [Before you start](#before-you-start). The AppImage brings them.
+- Load the launcher with these lines instead of the ones under [Bind a key](#bind-a-key):
+
+  ```lua
+  local launcher_home = os.getenv("HOME") .. "/.local"
+  QUICKSHELL_LAUNCHER = { repository = launcher_home }
+  local loaded, problem = pcall(dofile, launcher_home .. "/share/quickshell-launcher/app/usr/share/quickshell-launcher/hypr/launcher.lua")
+  if not loaded then
+      hl.notification.create({ text = "Quickshell launcher: " .. tostring(problem), timeout = 15000 })
+  end
+  ```
+
+  `repository` has to be set here. It makes Hyprland call the installed command, which sets up the bundled programs. For Super + Space, add `keys = "SUPER + SPACE"` to the same table.
+- The log of the running launcher is `qs log -p "$XDG_RUNTIME_DIR/quickshell-launcher-app/quickshell/launcher/shell.qml"`. This needs a `qs` on your computer, because the installed command does not show the log.
+
+If `XDG_DATA_HOME` is set, the Hyprland file is below that directory instead of `~/.local/share`. To remove the launcher, follow [Remove it](#remove-it) and then run `~/.local/bin/quickshell-launcher --uninstall`.
 
 ## Remove it
 
