@@ -628,6 +628,23 @@ class UseTest(LiveTestCase):
         self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "report.txt")])
         self.assertEqual(len(self.requests("activate")), activations + 1)
 
+    def test_index_that_vanishes_while_open_comes_back_by_itself(self):
+        index = self.home / ".cache/quickshell-launcher/files.index"
+        os.utime(index, (0, 0))
+        self.open_launcher()
+        # The opening's own look at the index is over; only now is the loss one that nobody noticed.
+        self.wait(lambda: any(line.get("event") == "changed" for line in self.trace()), "the old index was not replaced")
+        surprise = self.documents / "zigzag-surprise.md"
+        self.session.run(["sh", "-c", 'rm -- "$1" && touch -- "$2"', "sh", index, surprise], check=True)
+        self.enter_menu("files")
+        self.assertEqual(self.type(self.only("zigzag-surprise.md")), 1)
+        # Without a key: the message cannot be selected, the file is.
+        self.wait(lambda: self.snapshot()["selected"] == 0 and not self.snapshot()["waiting"], "the file is not listed")
+        self.evidence("files-after-loss")
+        self.session.press("Return")
+        self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(surprise)])
+        self.wait_closed()
+
     def test_quick_action_runs_after_the_window_is_gone(self):
         self.open_launcher()
         self.enter_menu("quick-actions")
