@@ -513,7 +513,7 @@ def index_needs_refresh():
     return not 0 <= age <= 300
 
 
-def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
+def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None, accept_nth=None):
     """Use fzf's actual ranking; stop obsolete searches and bound output/memory."""
     if not shutil.which("fzf"):
         raise ValueError("Fuzzy suggestions require fzf")
@@ -523,6 +523,8 @@ def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
         args += ["--scheme=path"]
     else:
         args += ["--delimiter=\\t", "--nth=1"]
+        if accept_nth is not None:
+            args += [f"--accept-nth={accept_nth}"]
     env = {**os.environ, "FZF_DEFAULT_OPTS": "", "FZF_DEFAULT_OPTS_FILE": ""}
     input_file = path.open("rb") if path is not None else subprocess.PIPE
     try:
@@ -534,6 +536,7 @@ def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
     try:
         output_limit = 262144
         buffer = bytearray()
+        nulls = 0
         deadline = time.monotonic() + 3
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
@@ -558,11 +561,12 @@ def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
                         process.stdin.close()
                 if process.stdout not in ready:
                     continue
-                chunk = os.read(process.stdout.fileno(), 16384)
+                chunk = os.read(process.stdout.fileno(), 65536)
                 if not chunk:
                     break
                 buffer.extend(chunk)
-                if buffer.count(0) >= limit or len(buffer) >= output_limit:
+                nulls += chunk.count(0)
+                if nulls >= limit or len(buffer) >= output_limit:
                     break
         complete = bytes(buffer).rsplit(b"\0", 1)[0] if b"\0" in buffer else b""
         return [os.fsdecode(item) for item in complete.split(b"\0")[:limit] if item]
@@ -669,8 +673,9 @@ def filter_suggestions(rows, query, cancelled=None, search_texts=None):
         return rows
     keys = [f"{search_texts[index] if search_texts is not None else row.title}\t{index}"
             for index, row in enumerate(rows)]
-    return [rows[int(line.rsplit("\t", 1)[1])] for line in
-            fuzzy_matches(query, values=keys, limit=len(keys), cancelled=cancelled)] if keys else []
+    # Ask fzf for only the trailing index field so large clipboard texts do not round-trip over stdout.
+    return [rows[int(line)] for line in
+            fuzzy_matches(query, values=keys, limit=len(keys), cancelled=cancelled, accept_nth="-1")] if keys else []
 
 
 def timestamp_history(path):

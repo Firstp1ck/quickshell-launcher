@@ -947,6 +947,13 @@ class ChildProcessTests(EngineTestCase):
         self.assertEqual(engine.fuzzy_matches("needle", values=values), expected[:20])
         self.assertEqual(engine.fuzzy_matches("needle", values=values, limit=len(values)), expected)
 
+    def test_filter_suggestions_handles_embedded_tabs_and_large_texts(self):
+        rows = [Suggestion("clipboard", f"item {number}", value=str(number)) for number in range(4)]
+        search_texts = ["alpha\tignored-second-field", "alpha " + "x" * 100_000, "beta", "alpha"]
+        self.assertEqual([row.value for row in engine.filter_suggestions(rows, "alpha", search_texts=search_texts)],
+                         ["3", "0", "1"])
+        self.assertEqual(engine.filter_suggestions(rows, "ignored", search_texts=search_texts), [])
+
     def test_refused_write_to_the_search_program_is_repeated(self):
         values = [f"{number} needle" for number in range(20_000)]
         expected = engine.fuzzy_matches("needle", values=values, limit=len(values))
