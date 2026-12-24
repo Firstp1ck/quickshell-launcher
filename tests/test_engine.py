@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -667,7 +668,7 @@ class ClipboardTests(EngineTestCase):
 
     def test_the_value_of_a_row_cannot_be_reproduced_by_another_process(self):
         self.database("meeting at ten")
-        code = "from backend import engine; print(engine.clipboard_suggestions('')[0].value)"
+        code = "from backend import engine; print(engine.SearchEngine().suggestions('', mode='clipboard')[0].value)"
         other = subprocess.run([sys.executable, "-B", "-c", code], cwd=PROJECT, capture_output=True, text=True,
                                timeout=30, check=True).stdout.strip()
         value = self.only("clipboard", "").value
@@ -731,6 +732,44 @@ class ClipboardTests(EngineTestCase):
                 # Deletion
                 path.unlink()
                 self.assertEqual(self.rows("clipboard", "", search)[0].title, "Clipboard history unavailable")
+
+    def test_a_query_that_the_close_overtook_leaves_no_clipboard_text_behind(self):
+        self.database("first", "meeting at ten")
+        search = SearchEngine()
+        cancelled = threading.Event()
+        load = engine._load_clipboard_entries
+
+        def closed_meanwhile():
+            entries = load()
+            # The helper cancels the queries of a session before it clears what the session held.
+            cancelled.set()
+            search.clear_session()
+            return entries
+
+        with mock.patch.object(engine, "_load_clipboard_entries", closed_meanwhile):
+            search.suggestions("meeting", cancelled, "clipboard")
+        self.assertIsNone(search._clipboard_cache)
+
+    def test_the_clipboard_cache_ends_with_the_session(self):
+        self.database("first", "meeting at ten")
+        search = SearchEngine()
+        self.rows("clipboard", "meeting", search)
+        self.assertIsNotNone(search._clipboard_cache)
+        search.clear_session()
+        self.assertIsNone(search._clipboard_cache)
+
+    def test_a_locked_database_gives_the_cached_list_and_no_stale_one(self):
+        path = self.database("first", "meeting at ten")
+        search = SearchEngine()
+        self.assertEqual([row.title for row in self.rows("clipboard", "", search)], ["meeting at ten", "first"])
+        tracker = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(tracker.close)
+        # Nothing is written yet, so the list in memory is still the content of the database.
+        tracker.execute("BEGIN EXCLUSIVE")
+        self.assertEqual([row.title for row in self.rows("clipboard", "", search)], ["meeting at ten", "first"])
+        tracker.execute("INSERT INTO c (contents) VALUES ('third note')")
+        tracker.execute("COMMIT")
+        self.assertEqual([row.title for row in self.rows("clipboard", "", search)][0], "third note")
 
 
 class RepositoryTests(EngineTestCase):
@@ -1048,6 +1087,17 @@ class ChildProcessTests(EngineTestCase):
         self.assertEqual(args[-2:], ["-f", "-"])
         self.assertIn("10 kg to -g\n", options["input"])
         self.assertFalse([argument for argument in args if "kg" in argument])
+
+    def test_input_reaches_a_child_that_runs_longer_than_one_wait(self):
+        code = "import sys, time; time.sleep(0.3); sys.stdout.write(sys.stdin.read().upper())"
+        done = engine.run_process([sys.executable, "-c", code], timeout=5, input="ten kg\n", text=True,
+                                  stdout=subprocess.PIPE)
+        self.assertEqual((done.returncode, done.stdout), (0, "TEN KG\n"))
+
+    def test_qalc_batch_that_takes_longer_than_one_wait_still_answers(self):
+        real = shutil.which("qalc")
+        self.fake_programs("qalc", script=f"#!/bin/sh\nsleep 0.3\nexec {real} \"$@\"\n")
+        self.assertEqual(engine.qalc_batch(["10 kg to -g", "2 kg to -g"]), [("10000 g", None), ("2000 g", None)])
 
     def test_cancelled_index_build_keeps_the_old_index(self):
         self.fake_programs("fd", script=STUBBORN_PROGRAM)

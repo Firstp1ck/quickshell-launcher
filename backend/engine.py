@@ -209,6 +209,8 @@ def run_process(args, *, timeout, cancelled=None, input=None, **options):
                 stdout, stderr = process.communicate(input, timeout=0.05)
                 return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
             except subprocess.TimeoutExpired:
+                # The first call took the input and goes on writing it; a second hand-over is an error.
+                input = None
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(args, timeout) from None
         return None
@@ -927,21 +929,6 @@ def _clipboard_payload(texts):
                       for index, text in enumerate(texts)) + b"\0"
 
 
-def clipboard_suggestions(query, cancelled=None):
-    try:
-        rows, texts = _load_clipboard_entries()
-    except (ValueError, sqlite3.Error) as error:
-        return [Suggestion("message", "Clipboard history unavailable", str(error))]
-    if not query.strip():
-        return rows or [Suggestion("message", "No matching clipboard entries")]
-    if not rows:
-        return [Suggestion("message", "No matching clipboard entries")]
-    payload = _clipboard_payload(texts)
-    matched = [rows[int(line)] for line in
-               fuzzy_matches(query, payload=payload, limit=len(rows), cancelled=cancelled, accept_nth="-1")]
-    return matched or [Suggestion("message", "No matching clipboard entries")]
-
-
 def clipboard_text(value):
     """Return the text that a clipboard row was built from; `value` is the row's."""
     identifier, digest = value.split()
@@ -1249,37 +1236,43 @@ class SearchEngine:
             self._clipboard_cache = None
 
     def _clipboard_suggestions(self, query, cancelled):
+        """Search the clipboard history, reading the database once per opening unless it changed.
+
+        The entries stay in memory only while clipboard_signature() is what it was when they were read
+        and until clear_session(). The caller cancels a query before it clears the session, and nothing is
+        stored for a cancelled query, so a query that outlives its session leaves nothing behind.
+        """
         signature = clipboard_signature()
-        if signature is None:
-            self.clear_session()
-            return [Suggestion("message", "Clipboard history unavailable",
-                               "Clipboard history is empty; copy some text first")]
         with self._clipboard_lock:
-            cached = self._clipboard_cache if self._clipboard_cache and self._clipboard_cache[0] == signature else None
-        if cached is not None:
-            _, rows, texts, payload = cached
-        else:
+            if self._clipboard_cache and self._clipboard_cache[0] != signature:
+                self._clipboard_cache = None
+            cached = self._clipboard_cache
+        if cached is None:
             try:
                 rows, texts = _load_clipboard_entries()
             except (ValueError, sqlite3.Error) as error:
                 return [Suggestion("message", "Clipboard history unavailable", str(error))]
             payload = None
-            with self._clipboard_lock:
-                if not cancelled.is_set():
-                    self._clipboard_cache = (signature, rows, texts, None)
-        if not query.strip():
-            return list(rows) or [Suggestion("message", "No matching clipboard entries")]
+            self._keep_clipboard(signature, rows, texts, None, cancelled)
+        else:
+            _, rows, texts, payload = cached
         if not rows:
             return [Suggestion("message", "No matching clipboard entries")]
+        if not query.strip():
+            return list(rows)
         if payload is None:
             payload = _clipboard_payload(texts)
-            with self._clipboard_lock:
-                if not cancelled.is_set() and self._clipboard_cache and self._clipboard_cache[0] == signature:
-                    # Drop decoded texts once the fzf payload is built so only one copy lives during the session.
-                    self._clipboard_cache = (signature, rows, None, payload)
+            # Without the texts: the payload holds them once already.
+            self._keep_clipboard(signature, rows, None, payload, cancelled)
         matched = [rows[int(line)] for line in
                    fuzzy_matches(query, payload=payload, limit=len(rows), cancelled=cancelled, accept_nth="-1")]
         return matched or [Suggestion("message", "No matching clipboard entries")]
+
+    def _keep_clipboard(self, signature, rows, texts, payload, cancelled):
+        with self._clipboard_lock:
+            # No signature: the database went away while it was read.
+            if signature is not None and not cancelled.is_set():
+                self._clipboard_cache = (signature, rows, texts, payload)
 
     def set_applications(self, applications):
         # Tuple entries: desktop id, display name, description, icon. Gio stays in backend.apps.
