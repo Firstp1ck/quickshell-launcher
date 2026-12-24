@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Controls the one running launcher; the key binding calls `toggle <monitor>`.
+set -euo pipefail
+
+self=$(readlink -f -- "${BASH_SOURCE[0]}")
+root=$(dirname -- "$(dirname -- "$self")")
+# Quickshell finds an instance by the canonical path of its configuration. Every call names it, so none
+# reaches another Quickshell application, and a selection inherited from one must not get in the way.
+config=$root/quickshell/launcher/shell.qml
+unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST
+
+START_SECONDS=5
+CALL_SECONDS=5
+
+usage() {
+    cat <<'EOF'
+Usage: quickshell-launcher <command>
+
+  toggle [monitor]  Open the launcher on this monitor, or close it.
+  open [monitor]    Open the launcher, or move it to this monitor.
+  close             Close the launcher; it keeps running in the background.
+  start             Start the launcher in the background without opening it.
+  stop              End the launcher and its helper.
+  status            Print "running" or "stopped"; exit status 0 or 1.
+  refresh-data      Refresh the currency rates and the file index.
+  import-wofi       Import histories and caches of the Wofi launcher once.
+
+toggle and open start the launcher when it does not run. Without a monitor the compositor chooses one.
+EOF
+}
+
+misuse() {
+    printf 'quickshell-launcher: %s\n\n' "$1" >&2
+    usage >&2
+    exit 2
+}
+
+fail() {
+    printf 'quickshell-launcher: %s\n' "$1" >&2
+    exit 1
+}
+
+# Call a function of the running instance and print its answer. Fails when none answers.
+# qs reports an instance that is still loading ("Target not found.") with status 0, so the output decides.
+call() {
+    local answer status=0
+    answer=$(timeout "$CALL_SECONDS" qs ipc -p "$config" call launcher "$@" 2>/dev/null </dev/null) || status=$?
+    # Starting another instance would not help, and the two would compete.
+    ((status != 124)) || fail "the running launcher does not answer"
+    ((status == 0)) || return 1
+    if [[ $1 == state ]]; then
+        [[ $answer == open || $answer == closed ]]
+    else
+        [[ -z $answer ]]
+    fi
+}
+
+running() { call state; }
+
+add_flatpak_directories() {
+    local current=${XDG_DATA_DIRS:-/usr/local/share:/usr/share} missing="" directory
+    for directory in "$HOME/.local/share/flatpak/exports/share" /var/lib/flatpak/exports/share; do
+        [[ :$current: == *":$directory:"* || :$current: == *":$directory/:"* ]] || missing+=$directory:
+    done
+    export XDG_DATA_DIRS=$missing$current
+}
+
+# Hold the start lock until this process ends, so only one caller at a time starts or stops an instance.
+lock() {
+    exec 9>"${XDG_RUNTIME_DIR:?is not set}/quickshell-launcher.lock"
+    flock -w $((START_SECONDS + CALL_SECONDS)) 9 || fail "another start or stop of the launcher does not end"
+}
+
+# Start an instance unless one runs. The caller holds the lock.
+start() {
+    # Another caller can have started it while this one waited for the lock.
+    ! running || return 0
+    local deadline=$((SECONDS + START_SECONDS))
+    add_flatpak_directories
+    # -d detaches the instance and returns once it is loaded; -n refuses a second one that was started without
+    # this script. The instance must not inherit the lock.
+    (cd -- "$HOME" && exec timeout "$START_SECONDS" qs -n -d -p "$config") </dev/null >/dev/null 2>&1 9>&- ||
+        fail "the launcher did not start; see: qs log -p '$config'"
+    until running; do
+        ((SECONDS < deadline)) || fail "the launcher did not answer within $START_SECONDS s; see: qs log -p '$config'"
+        sleep 0.05
+    done
+}
+
+stop() {
+    running || return 0
+    local deadline=$((SECONDS + CALL_SECONDS))
+    timeout "$CALL_SECONDS" qs kill -p "$config" </dev/null >/dev/null 2>&1 9>&- || fail "the launcher could not be stopped"
+    while running; do
+        ((SECONDS < deadline)) || fail "the launcher still runs after $CALL_SECONDS s"
+        sleep 0.05
+    done
+}
+
+command=${1:-}
+case $command in
+    toggle | open) (($# <= 2)) || misuse "$command takes at most one monitor" ;;
+    close | start | stop | status | refresh-data | import-wofi) (($# == 1)) || misuse "$command takes no arguments" ;;
+    help | -h | --help)
+        usage
+        exit
+        ;;
+    "") misuse "a command is missing" ;;
+    *) misuse "unknown command: $command" ;;
+esac
+
+case $command in
+    toggle | open)
+        monitor=${2:-}
+        call "$command" "$monitor" && exit
+        lock
+        start
+        # Not always `open`: a second press that reached the new instance first has opened it already.
+        call "$command" "$monitor" || fail "the launcher did not answer"
+        ;;
+    close)
+        # Without an instance nothing is open.
+        call close || true
+        ;;
+    start)
+        lock
+        start
+        ;;
+    stop)
+        lock
+        stop
+        ;;
+    status)
+        if running; then
+            echo running
+        else
+            echo stopped
+            exit 1
+        fi
+        ;;
+    *)
+        cd -- "$root"
+        exec python3 -B -m backend.cli "$command"
+        ;;
+esac

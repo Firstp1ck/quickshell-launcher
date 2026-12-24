@@ -1,0 +1,225 @@
+"""bin/quickshell-launcher without a compositor: a fake qs records its arguments and plays the instance."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tests.support import PROJECT, write_executable
+
+LAUNCHER = PROJECT / "bin/quickshell-launcher"
+CONFIG = str((PROJECT / "quickshell/launcher/shell.qml").resolve())
+FLATPAK = ".local/share/flatpak/exports/share"
+SYSTEM_FLATPAK = "/var/lib/flatpak/exports/share"
+
+# The file `instance` says "open" or "closed" while an instance runs. With `loading`, one is there but has no
+# launcher target yet, which the real qs reports with status 0.
+FAKE_QS = f"""#!{sys.executable} -B
+import fcntl, json, os, pathlib, sys, time
+root, arguments = pathlib.Path(os.environ["FAKE_QS"]), sys.argv[1:]
+with open(root / "calls", "a") as log:
+    log.write(json.dumps({{"arguments": arguments, "data_dirs": os.environ.get("XDG_DATA_DIRS"), "cwd": os.getcwd(),
+                          "selection": [name for name in os.environ if name.startswith("QS_")]}}) + "\\n")
+instance = root / "instance"
+if "ipc" in arguments:
+    if (root / "hang").exists():
+        time.sleep(30)
+    with open(root / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if (root / "loading").exists():
+            print("Target not found.")
+            sys.exit()
+        if not instance.exists():
+            print("No running instances", file=sys.stderr)
+            sys.exit(255)
+        state, function = instance.read_text(), arguments[arguments.index("launcher") + 1]
+        if function == "state":
+            print(state)
+        else:
+            instance.write_text({{"open": "open", "close": "closed",
+                                  "toggle": "closed" if state == "open" else "open"}}[function])
+elif "kill" in arguments:
+    instance.unlink()
+else:
+    time.sleep(0.3)  # Long enough for a second caller to miss the instance as well.
+    if (root / "broken").exists():
+        sys.exit(1)
+    if not (root / "mute").exists():
+        instance.write_text("closed")
+"""
+
+
+class WrapperTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="wrapper-test-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.home, self.fake = self.root / "home", self.root / "fake"
+        for path in (self.home, self.fake, self.root / "runtime"):
+            path.mkdir()
+        tools = self.root / "bin"
+        write_executable(tools / "qs", FAKE_QS)
+        for name in ("bash", "readlink", "dirname", "timeout", "flock", "sleep", "cat"):
+            (tools / name).symlink_to(shutil.which(name))
+        # Records what the backend is started with; the fake qs names its interpreter by path.
+        write_executable(tools / "python3", f'#!{shutil.which("bash")}\nprintf "%s\\n" "$PWD" "$@"\nexit 7\n')
+        # Built from nothing, so neither the desktop's session nor its programs can be reached.
+        self.environment = {"PATH": str(tools), "HOME": str(self.home), "LC_ALL": "C.UTF-8",
+                            "XDG_RUNTIME_DIR": str(self.root / "runtime"), "FAKE_QS": str(self.fake)}
+
+    def start(self, *arguments, program=LAUNCHER, **options):
+        return subprocess.Popen([program, *arguments], env=self.environment, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.root, **options)
+
+    def run_launcher(self, *arguments, **options):
+        process = self.start(*arguments, **options)
+        output, errors = process.communicate(timeout=20)
+        return process.returncode, output, errors
+
+    def calls(self):
+        log = self.fake / "calls"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def functions(self):
+        """Return the IPC functions called so far, with their arguments."""
+        return [call["arguments"][call["arguments"].index("launcher") + 1:] for call in self.calls()
+                if "ipc" in call["arguments"]]
+
+    def starts(self):
+        return [call for call in self.calls() if not {"ipc", "kill"} & set(call["arguments"])]
+
+    def instance(self, state=None):
+        path = self.fake / "instance"
+        if state:
+            path.write_text(state)
+        return path.read_text() if path.exists() else None
+
+    def assert_canonical(self):
+        for call in self.calls():
+            arguments = call["arguments"]
+            self.assertEqual(arguments[arguments.index("-p") + 1], CONFIG, arguments)
+            self.assertEqual(call["selection"], [])
+
+    def test_warm_commands_are_one_call(self):
+        self.instance("closed")
+        for arguments, call, state in ((["toggle", "DP-1"], ["toggle", "DP-1"], "open"),
+                                       (["toggle"], ["toggle", ""], "closed"),
+                                       (["open", "HDMI-A-1"], ["open", "HDMI-A-1"], "open"),
+                                       (["close"], ["close"], "closed")):
+            with self.subTest(arguments):
+                before = len(self.calls())
+                self.assertEqual(self.run_launcher(*arguments), (0, "", ""))
+                self.assertEqual((self.functions()[-1], len(self.calls())), (call, before + 1))
+                self.assertEqual(self.instance(), state)
+        self.assert_canonical()
+
+    def test_every_call_names_the_canonical_configuration(self):
+        self.environment.update(QS_CONFIG_PATH="/other", QS_CONFIG_NAME="other", QS_MANIFEST="/other.conf")
+        for command, status in (("status", 1), ("toggle", 0), ("status", 0), ("close", 0), ("open", 0),
+                                ("stop", 0), ("start", 0), ("stop", 0)):
+            self.assertEqual(self.run_launcher(command)[0], status, command)
+        self.assertEqual(len(self.starts()), 2)
+        self.assert_canonical()
+
+    def test_through_symlinks(self):
+        (self.root / "checkout").symlink_to(PROJECT)
+        link = self.home / ".local/bin/quickshell-launcher"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.root / "checkout/bin/quickshell-launcher")
+        self.assertEqual(self.run_launcher("toggle", program=link), (0, "", ""))
+        self.assertEqual(self.instance(), "open")
+        self.assert_canonical()
+
+    def test_cold_toggle_and_open_start_and_open(self):
+        for command in ("toggle", "open"):
+            with self.subTest(command):
+                self.assertEqual(self.run_launcher(command, "DP-1"), (0, "", ""))
+                self.assertEqual((self.instance(), self.functions()[-1]), ("open", [command, "DP-1"]))
+                self.run_launcher("stop")
+        self.assertEqual([call["cwd"] for call in self.starts()], [str(self.home)] * 2)
+
+    def test_concurrent_cold_toggles_start_once(self):
+        processes = [self.start("toggle") for _ in range(2)]
+        for process in processes:
+            self.assertEqual((process.communicate(timeout=20), process.returncode), (("", ""), 0))
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.instance(), "closed")  # Two toggles, as with a running instance.
+
+    def test_close_starts_nothing(self):
+        self.assertEqual(self.run_launcher("close"), (0, "", ""))
+        self.assertEqual(self.starts(), [])
+
+    def test_an_instance_that_still_loads_has_not_answered(self):
+        (self.fake / "loading").touch()
+        self.assertEqual(self.run_launcher("status")[:2], (1, "stopped\n"))
+
+    def test_failed_starts(self):
+        for problem, message in (("broken", "did not start"), ("mute", "did not answer within 5 s")):
+            with self.subTest(problem):
+                (self.fake / problem).touch()
+                status, output, errors = self.run_launcher("toggle")
+                self.assertEqual((status, output), (1, ""))
+                self.assertIn(message, errors)
+                (self.fake / problem).unlink()
+
+    def test_an_instance_that_hangs_gets_no_rival(self):
+        self.instance("closed")
+        (self.fake / "hang").touch()
+        status, _, errors = self.run_launcher("toggle")
+        self.assertEqual(status, 1)
+        self.assertIn("does not answer", errors)
+        self.assertEqual(self.starts(), [])
+
+    def test_status_start_and_stop(self):
+        self.assertEqual(self.run_launcher("status"), (1, "stopped\n", ""))
+        self.assertEqual(self.run_launcher("stop"), (0, "", ""))
+        for _ in range(2):
+            self.assertEqual(self.run_launcher("start"), (0, "", ""))
+        self.assertEqual((len(self.starts()), self.instance()), (1, "closed"))
+        self.assertEqual(self.run_launcher("status"), (0, "running\n", ""))
+        self.assertEqual(self.run_launcher("stop"), (0, "", ""))
+        self.assertIsNone(self.instance())
+
+    def test_flatpak_directories(self):
+        own = str(self.home / FLATPAK)
+        for given, expected in (
+            (None, f"{own}:{SYSTEM_FLATPAK}:/usr/local/share:/usr/share"),
+            ("", f"{own}:{SYSTEM_FLATPAK}:/usr/local/share:/usr/share"),
+            ("/opt/share:/usr/share", f"{own}:{SYSTEM_FLATPAK}:/opt/share:/usr/share"),
+            (f"/usr/share:{SYSTEM_FLATPAK}/", f"{own}:/usr/share:{SYSTEM_FLATPAK}/"),
+            (f"{own}:/usr/share:{SYSTEM_FLATPAK}", f"{own}:/usr/share:{SYSTEM_FLATPAK}"),
+        ):
+            with self.subTest(given):
+                self.environment.pop("XDG_DATA_DIRS", None)
+                if given is not None:
+                    self.environment["XDG_DATA_DIRS"] = given
+                self.run_launcher("start")
+                self.assertEqual(self.starts()[-1]["data_dirs"], expected)
+                self.run_launcher("stop")
+
+    def test_backend_commands(self):
+        for command in ("refresh-data", "import-wofi"):
+            status, output, _ = self.run_launcher(command)
+            self.assertEqual((status, output.splitlines()),
+                             (7, [str(PROJECT.resolve()), "-B", "-m", "backend.cli", command]))
+        self.assertEqual(self.calls(), [])
+
+    def test_usage_errors(self):
+        for arguments in ([], ["frobnicate"], ["toggle", "DP-1", "extra"], ["open", "a", "b"], ["close", "DP-1"],
+                          ["status", "x"], ["refresh-data", "x"]):
+            with self.subTest(arguments):
+                status, output, errors = self.run_launcher(*arguments)
+                self.assertEqual((status, output), (2, ""))
+                self.assertIn("Usage: quickshell-launcher", errors)
+        status, output, errors = self.run_launcher("--help")
+        self.assertEqual((status, errors), (0, ""))
+        self.assertIn("toggle [monitor]", output)
+        self.assertEqual(self.calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
