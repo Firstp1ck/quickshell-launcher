@@ -102,6 +102,8 @@ class LauncherTestCase(unittest.TestCase):
             "XDG_RUNTIME_DIR": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
             "FAKE_CAPTURE": str(self.capture),
+            "TERMINAL": "kitty",
+            "EDITOR": "nvim",
             "LAUNCHER_ACTIONS": f"record:{self.intents_file}",
             "LAUNCHER_OFFLINE": "1",
             # Replaced as well, so that a test without the offline switch still cannot reach a real address.

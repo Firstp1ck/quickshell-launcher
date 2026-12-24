@@ -10,7 +10,7 @@ The launcher has two processes. The Quickshell interface draws the window and ha
 | --- | --- |
 | `bin/quickshell-launcher` | The command that starts, stops and calls the one running instance |
 | `quickshell/launcher/` | The interface. `shell.qml` holds the layer-shell window and the IPC calls, `App.qml` the behavior |
-| `backend/` | The helper. `helper.py` serves the protocol, `engine.py` searches and calculates, `actions.py` starts programs, `quick_actions.py` resolves desktop actions, `apps.py` handles desktop entries, `hostenv.py` restores the desktop environment, `paths.py` names every file |
+| `backend/` | The helper. `helper.py` serves the protocol, `engine.py` searches and calculates, `actions.py` starts programs, `openers.py` finds the user's terminal and editor, `quick_actions.py` resolves desktop actions, `apps.py` handles desktop entries, `hostenv.py` restores the desktop environment, `paths.py` names every file |
 | `bench/` | The benchmark harness |
 | `packaging/` | The AppImage. `build-appimage.sh` builds it, `AppRun`, `serve.sh` and `install.py` run in it, `smoke.py` and `verify-clean-runtime.sh` test it, `THIRD_PARTY.md` documents bundled licenses |
 | `scripts/release.sh`, `releases/` | The start of a release and the release notes, described in [RELEASING.md](RELEASING.md) |

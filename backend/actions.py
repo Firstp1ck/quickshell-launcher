@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from backend.engine import QUICK_ACTIONS, stop_process
 from backend.hostenv import host_environment
+from backend.openers import repository_opener
 from backend.paths import resolve_paths
 from backend.quick_actions import quick_action_command
 
@@ -27,11 +28,7 @@ def web_search_command(query):
 
 
 def open_path_command(path):
-    return ["dolphin" if os.path.isdir(path) else "xdg-open", path]
-
-
-def open_repository_command(path):
-    return ["kitty", "--working-directory", path, "-e", "nvim", "."]
+    return ["xdg-open", path]
 
 
 def start_detached(command, *, cwd=None, env=None):
@@ -140,7 +137,13 @@ class LiveActions:
         start_detached(web_search_command(query))
 
     def open_repository(self, path):
-        start_detached(open_repository_command(path))
+        command, application = repository_opener(path)
+        if command:
+            start_detached(command, cwd=path)
+            return
+        from backend import apps
+        if not apps.launch_application(application, None, path):
+            raise ValueError("The text editor could not be started")
 
     def quick_action(self, action):
         """First step: start the detached child that calls run_quick_action."""
@@ -195,7 +198,9 @@ class RecordingActions:
         self._record("web-search", argv=web_search_command(query))
 
     def open_repository(self, path):
-        self._record("open-repository", argv=open_repository_command(path))
+        command, application = repository_opener(path)
+        how = {"argv": command} if command else {"id": application.get_id()}
+        self._record("open-repository", path=path, **how)
 
     def quick_action(self, action):
         # The delayed step is the launcher's own process and only records as well, so a

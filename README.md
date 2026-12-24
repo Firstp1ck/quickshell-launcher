@@ -62,7 +62,7 @@ The empty window lists up to seven menus above your applications, ordered with t
 | Convert currencies and units | Converts expressions such as `10 CHF to EUR` or `10 kg to lb` and copies the result |
 | Calculate | Evaluates math expressions while you type and copies the result |
 | Clipboard history | Searches earlier text entries in `~/.clipboard.sqlite` and copies one again |
-| Repositories | Opens a Git repository or worktree in Kitty with Neovim |
+| Repositories | Opens a Git repository or worktree in your text editor |
 | Quick actions | Runs available desktop, audio, screenshot and power actions, hiding entries whose program or script is missing |
 
 ### Find files and directories
@@ -96,7 +96,7 @@ The launcher keeps clipboard text in memory only while the window is open and ne
 - Wi-Fi control is not included.
 - Clicking outside the window does not close it.
 - The launcher stays in memory while closed until you run `stop`.
-- Folders open in Dolphin and repositories open in Kitty with Neovim.
+- Folders open in your default file manager. Repositories open in the editor from `VISUAL` or `EDITOR`, in your terminal if the editor needs one. Without these variables they open in your default graphical text editor, and some of those cannot open a folder. See [Openers](TECHNICAL.md#openers-and-search-providers).
 - Quick actions wait up to two seconds for the window to hide; if it stays open, the launcher skips the action and notifies you. Reopening the launcher right after choosing a screenshot or color picker leaves it on screen.
 - Non-UTF-8 file names show `?` in place of invalid bytes. Pressing Enter on the row still opens the file.
 

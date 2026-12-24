@@ -1,11 +1,12 @@
 """Desktop applications: listing and starting them through Gio, without GTK."""
 
 import os
+from pathlib import Path
 import re
-import shlex
 import warnings
 
 from backend.hostenv import host_environment
+from backend.openers import terminal_command
 from backend.paths import resolve_paths
 
 
@@ -59,11 +60,26 @@ def find_application(app_id):
         raise ValueError("This application is no longer installed; reopen to refresh") from None
 
 
-def launch(app, context):
+def default_text_editor():
+    """Return the application the desktop opens text files with."""
+    app = Gio.AppInfo.get_default_for_type("text/plain", False)
+    if app is None:
+        raise ValueError("No text editor was found; set VISUAL or EDITOR to yours")
+    return app
+
+
+def has_own_window(program):
+    """Tell whether an installed application runs this program outside a terminal."""
+    name = os.path.basename(program)
+    found = [app for app in Gio.AppInfo.get_all() if os.path.basename(app.get_executable() or "") == name]
+    return bool(found) and not any(app.get_boolean("Terminal") for app in found)
+
+
+def launch(app, context, uris=()):
     # Gio's plain launch() hands the caller's standard output and error to the
     # application, which would then write into, and keep open, the helper's pipes.
     return app.launch_uris_as_manager(
-        [], context, GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.STDOUT_TO_DEV_NULL
+        list(uris), context, GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.STDOUT_TO_DEV_NULL
         | GLib.SpawnFlags.STDERR_TO_DEV_NULL, None, None, None, None)
 
 
@@ -81,17 +97,17 @@ def host_context():
     return context
 
 
-def launch_application(app, context):
+def launch_application(app, context, folder=None):
+    """Start the application, with this folder to open if one is given."""
     context = context or host_context()
+    uris = [Path(folder).as_uri()] if folder else []
     if not app.get_boolean("Terminal"):
         if app.get_boolean("DBusActivatable") and not app.get_executable():
             # The message bus starts this program, so it cannot inherit the caller's descriptors.
-            return app.launch([], context)
-        return launch(app, context)
+            return app.launch([Gio.File.new_for_uri(uri) for uri in uris], context)
+        return launch(app, context, uris)
 
-    terminal = shlex.split(os.environ.get("TERMINAL") or "kitty")
-    if not terminal:
-        raise ValueError("TERMINAL must name a terminal executable")
+    terminal = terminal_command()
     entry = "Desktop Entry"
     keyfile = GLib.KeyFile()
     filename = app.get_filename()
@@ -100,10 +116,12 @@ def launch_application(app, context):
     # An in-memory desktop entry has no filename for Gio's %k expansion.
     original_file = GLib.shell_quote(filename.replace("%", "%%"))
     command = re.sub(r"%[%k]", lambda match: original_file if match[0] == "%k" else "%%", command)
-    prefix = " ".join(GLib.shell_quote(arg.replace("%", "%%")) for arg in [*terminal, "-e"])
-    # Gio's terminal fallback ignores TERMINAL and can choose Konsole before Kitty.
+    prefix = " ".join(GLib.shell_quote(arg.replace("%", "%%")) for arg in terminal)
+    # Gio's terminal fallback ignores TERMINAL and has its own order of terminals.
     # Keep Gio's Exec field-code parsing and Path handling, but select the terminal ourselves.
     keyfile.set_string(entry, "Exec", f"{prefix} {command}")
     keyfile.set_boolean(entry, "Terminal", False)
+    if folder:
+        keyfile.set_string(entry, "Path", folder)
     keyfile.set_boolean(entry, "DBusActivatable", False)
-    return launch(Gio.DesktopAppInfo.new_from_keyfile(keyfile), context)
+    return launch(Gio.DesktopAppInfo.new_from_keyfile(keyfile), context, uris)

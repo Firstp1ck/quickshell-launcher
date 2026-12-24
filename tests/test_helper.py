@@ -657,7 +657,7 @@ class ActivationTests(QuietTestCase):
             ("clipboard", "", None, digest("copied text")),
             ("files", "report", str(self.report),
              {"action": "open-path", "argv": ["xdg-open", str(self.report)]}),
-            ("files", "folder", str(directory), {"action": "open-path", "argv": ["dolphin", str(directory)]}),
+            ("files", "folder", str(directory), {"action": "open-path", "argv": ["xdg-open", str(directory)]}),
             ("web", "a & b", None,
              {"action": "web-search", "argv": ["xdg-open", "https://duckduckgo.com/?q=a+%26+b"]}),
         )
@@ -680,13 +680,14 @@ class ActivationTests(QuietTestCase):
         repository = root / "project"
         (repository / ".git").mkdir(parents=True)
         self.store_repositories(repository)
+        self.fake_programs("nvim")
         helper = self.start()
         helper.open()
         helper.query("repos", "project")
         self.assertEqual(helper.activate(0, "tab"), NONE)
         self.assertEqual(helper.activate(0), CLOSE)
-        self.assertEqual(self.intent(), {"action": "open-repository", "argv":
-                                         ["kitty", "--working-directory", str(repository), "-e", "nvim", "."]})
+        self.assertEqual(self.intent(), {"action": "open-repository", "path": str(repository),
+                                         "argv": ["kitty", "-e", "nvim", "."]})
         (repository / ".git").rmdir()
         self.assertEqual(helper.activate(0), {"effect": "error",
                                               "message": "This repository no longer exists; reopen to refresh"})
@@ -720,7 +721,7 @@ class ActivationTests(QuietTestCase):
         self.assertEqual(completed, {"effect": "text", "text": f"{exact}/"})
         self.assertEqual([row["detail"] for row in helper.query("files", completed["text"])], [f"{exact}/", f"{neighbour}/"])
         self.assertEqual(helper.activate(0), CLOSE)
-        self.assertEqual(self.intents()[0]["argv"], ["dolphin", f"{exact}/"])
+        self.assertEqual(self.intents()[0]["argv"], ["xdg-open", f"{exact}/"])
 
     def test_a_clipboard_entry_that_changed_is_not_copied(self):
         clipboard = clipboard_database(self.home / ".clipboard.sqlite", ["first", "meeting at ten"])

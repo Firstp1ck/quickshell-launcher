@@ -1047,6 +1047,7 @@ class CarryOutTests(EngineTestCase):
     def test_actions_reach_the_adapter(self):
         clipboard_database(self.home / ".clipboard.sqlite", ["canary\nsecond line"])
         clip = self.only("clipboard", "")
+        self.fake_programs("nvim")
         repository = self.root / "repos/project"
         write_text(repository / ".git", "gitdir: /x")
         report = write_text(self.home / "report", "")
@@ -1062,8 +1063,9 @@ class CarryOutTests(EngineTestCase):
         self.assertEqual([intent["action"] for intent in intents], [action for _, action in cases])
         self.assertEqual(intents[1]["sha256"], hashlib.sha256(b"canary\nsecond line").hexdigest())
         self.assertEqual([intent["argv"] for intent in intents[3:5]],
-                         [["xdg-open", str(report)], ["dolphin", str(self.home)]])
-        self.assertEqual(intents[6]["argv"], ["kitty", "--working-directory", str(repository), "-e", "nvim", "."])
+                         [["xdg-open", str(report)], ["xdg-open", str(self.home)]])
+        self.assertEqual(intents[6]["argv"], ["kitty", "-e", "nvim", "."])
+        self.assertEqual(intents[6]["path"], str(repository))
         self.assertNotIn("canary", self.intents_file.read_text())
         self.assertEqual(engine.recent_paths(), [str(repository), str(self.home), str(report)])
 
@@ -1094,9 +1096,9 @@ class CarryOutTests(EngineTestCase):
         self.assertFalse((self.state / "path-history.json").exists())
 
     def test_program_that_cannot_start_gives_an_error_and_records_no_use(self):
-        with mock.patch.object(RecordingActions, "open_path", side_effect=FileNotFoundError("dolphin is missing")):
+        with mock.patch.object(RecordingActions, "open_path", side_effect=FileNotFoundError("xdg-open is missing")):
             decision = self.activate(Suggestion("path", "", value=str(self.home)))
-        self.assertEqual((decision.effect, decision.message), ("error", "dolphin is missing"))
+        self.assertEqual((decision.effect, decision.message), ("error", "xdg-open is missing"))
         self.assertEqual(engine.recent_paths(), [])
 
     def test_unwritable_history_does_not_undo_the_action(self):

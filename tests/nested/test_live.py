@@ -107,6 +107,8 @@ class LiveTestCase(unittest.TestCase):
             "LAUNCHER_TRACE": str(self.trace_file),
             "LAUNCHER_OFFLINE": "1",
             "LAUNCHER_REPO_ROOT": str(self.home / "repos"),
+            "TERMINAL": "kitty",
+            "EDITOR": "sh",  # Has to exist, and every computer has this one.
         }
         self.opening = 0  # The line of the trace where the newest opening begins.
         self.mode, self.generation = "main", 0  # What settle() saw last.
@@ -554,7 +556,7 @@ class UseTest(LiveTestCase):
         self.assertEqual(self.snapshot()["selected"], 0)
         self.evidence("files-completed")
         self.session.press("Return")
-        self.assertEqual(self.wait_intents()[0]["argv"], ["dolphin", f"{exact}/"])
+        self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", f"{exact}/"])
         self.wait_closed()
 
     GONE = "This path no longer exists and is no longer suggested"
@@ -616,7 +618,7 @@ class UseTest(LiveTestCase):
         self.evidence("repositories")
         self.select(1, "Down")
         self.session.press("Return")
-        self.assertEqual(self.wait_intents()[0]["argv"][2], str(root / "two"))
+        self.assertEqual(self.wait_intents()[0]["path"], str(root / "two"))
 
     def test_missing_index_updates_by_itself_and_never_blocks_typing(self):
         shutil.rmtree(self.home / ".cache/quickshell-launcher")

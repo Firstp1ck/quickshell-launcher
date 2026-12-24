@@ -37,10 +37,9 @@ Optional `ionice` and `nice` lower background file-indexing priority. Optional `
 | Feature | Required programs or files |
 | --- | --- |
 | File search and repository search | `fd`, or `fdfind` on Debian and Ubuntu |
-| Opening files and web searches | `xdg-open` |
-| Opening folders | `dolphin` |
-| Opening Git repositories and worktrees | `kitty` and `nvim` |
-| Terminal applications | `$TERMINAL`, or `kitty` when unset |
+| Opening files, folders and web searches | `xdg-open` |
+| Opening Git repositories and worktrees | The editor in `$VISUAL` or `$EDITOR`, or your default application for text files |
+| Terminal applications and terminal editors | `$TERMINAL`, `xdg-terminal-exec` or an installed terminal |
 | Calculator and unit conversions | `qalc` from Qalculate. Currency conversions do not need `qalc` |
 | Copying results and clipboard entries | `wl-copy` from `wl-clipboard` |
 | Clipboard history | A clipboard tracker that writes `~/.clipboard.sqlite` |
@@ -96,7 +95,8 @@ Opening the Repositories menu shows cached results right away while a fresh scan
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `TERMINAL` | `kitty` | Terminal command for `Terminal=true` desktop entries. Split using shell quoting rules and called with `-e` before the entry's command. A whitespace-only value causes an error |
+| `TERMINAL` | First installed terminal | Terminal command for `Terminal=true` desktop entries and for editors that run in a terminal. Split using shell quoting rules and called with `-e` before the command. A whitespace-only value causes an error |
+| `VISUAL`, `EDITOR` | Default application for text files | Editor command for repositories. `VISUAL` comes first. Split using shell quoting rules |
 | `LAUNCHER_REPO_ROOT` | `/` | Starting directory for repository discovery |
 | `REPOS_WOFI_MAX_DEPTH` | `6` | Maximum directory depth for repository discovery, minimum `1` |
 | `LAUNCHER_OFFLINE` | Unset | Set to `1` to block currency rate downloads and use cached rates only |
@@ -148,10 +148,13 @@ The launcher skips rows that are not valid UTF-8, such as binary image data, and
 
 ### Openers and search providers
 
-- Files open with `xdg-open`, and directories open with `dolphin`.
-- Git repositories and worktrees open with `kitty --working-directory <path> -e nvim .`.
+- Files and directories open with `xdg-open`, so in the default applications of your desktop. `xdg-mime default <name>.desktop inode/directory` changes the file manager.
+- Git repositories and worktrees open in the editor from `VISUAL`, or from `EDITOR` if `VISUAL` is unset. An editor with its own window gets the path of the repository. Any other editor runs in your terminal, inside the repository, as `<editor> .`. The launcher treats an editor as graphical when an installed desktop entry starts the same program without `Terminal=true`. With `-nw` or `--no-window-system` in the variable it always uses the terminal.
+- Without both variables, repositories open in your default application for text files. Some graphical editors cannot open a folder. Set `VISUAL` to another editor then.
 - Web searches open `https://duckduckgo.com/?q=<query>` with `xdg-open`.
-- Terminal applications run through `$TERMINAL` with `-e`, defaulting to `kitty`.
+- Terminal applications run through `$TERMINAL` with `-e`. Without `TERMINAL` the launcher takes the first of these that is installed: `xdg-terminal-exec`, `kitty`, `foot`, `alacritty`, `ghostty`, `wezterm`, `konsole`, `xterm`.
+
+The launcher reads these variables from the environment it was started in. A value that is set only in `~/.bashrc` does not reach a launcher that Hyprland starts. Set it as an environment variable in your Hyprland configuration and log in again.
 
 ### One-time Wofi import
 

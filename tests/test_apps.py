@@ -6,7 +6,9 @@ import sys
 import tempfile
 import unittest
 
-from tests.support import PROJECT, LauncherTestCase, desktop_entry, read_line, wait_until, write_executable
+from backend.openers import terminal_command
+from tests.support import (PROJECT, LauncherTestCase, desktop_entry, read_line, wait_until, write_executable,
+                           write_text)
 
 
 # GLib keeps the data directories it saw first, so every test asks a new process.
@@ -167,6 +169,7 @@ class TerminalLaunchTests(LauncherTestCase):
         return wait_until(captured, message="Gio did not invoke the fake executable")
 
     def test_terminal_app_defaults_to_kitty_even_with_konsole_installed(self):
+        del os.environ["TERMINAL"]
         self.entry(command='probe-app --label "two words"')
         launch = self.launch()
         self.assertEqual(launch["program"], "kitty")
@@ -245,3 +248,85 @@ print(json.dumps(launch.call_args and launch.call_args.args))
         launch = self.launch()
         self.assertEqual(launch["program"], "kitty")
         self.assertEqual(launch["args"], ["-e", "btop"])
+
+
+class OpenRepositoryTests(LauncherTestCase):
+    """Repositories open in the user's editor. Every test asks a new process, because GLib keeps what it saw first."""
+
+    def setUp(self):
+        super().setUp()
+        self.repository = self.root / "repos/a project"
+        self.repository.mkdir()
+        self.system = self.root / "system"
+        os.environ["XDG_DATA_DIRS"] = str(self.system)
+        self.use_live_actions("kitty", "nvim", "emacs", "writer")
+        desktop_entry(self.system, "nvim", extra="Exec=nvim %F\nTerminal=true\nMimeType=text/plain;\n")
+        desktop_entry(self.system, "emacs", extra="Exec=emacs %F\nTerminal=false\n")
+        desktop_entry(self.system, "writer", extra="Exec=writer --new %F\nMimeType=text/plain;\n")
+
+    def open(self, before=""):
+        return run_python(f"{before}\nfrom backend.actions import actions_from_environment\n"
+                          f"actions_from_environment().open_repository({str(self.repository)!r})")
+
+    def check(self, program, arguments, cwd=None):
+        result = self.open()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        started, = self.captured()
+        self.assertEqual((started["program"], started["args"]), (program, arguments))
+        if cwd:
+            self.assertEqual(started["cwd"], str(cwd))
+
+    def prefer(self, name):
+        write_text(self.config / "mimeapps.list", f"[Default Applications]\ntext/plain={name}.desktop\n")
+
+    def test_the_editor_runs_in_the_terminal(self):
+        os.environ.update(TERMINAL="kitty --title code", EDITOR="nvim -R")
+        self.check("kitty", ["--title", "code", "-e", "nvim", "-R", "."], self.repository)
+
+    def test_visual_comes_before_editor_and_a_graphical_one_needs_no_terminal(self):
+        os.environ["VISUAL"] = "emacs"
+        self.check("emacs", [str(self.repository)], self.repository)
+
+    def test_a_graphical_editor_can_be_told_to_stay_in_the_terminal(self):
+        os.environ["VISUAL"] = "emacs -nw"
+        self.check("kitty", ["-e", "emacs", "-nw", "."], self.repository)
+
+    def test_without_a_variable_the_default_text_editor_opens_the_directory(self):
+        os.environ.update(VISUAL="", EDITOR=" ")
+        self.prefer("writer")
+        self.check("writer", ["--new", str(self.repository)])
+
+    def test_a_default_text_editor_for_the_terminal_runs_in_it(self):
+        del os.environ["EDITOR"]
+        self.prefer("nvim")
+        self.check("kitty", ["-e", "nvim", str(self.repository)], self.repository)
+
+    def test_a_missing_editor_is_named_and_starts_nothing(self):
+        os.environ["EDITOR"] = "gone --fast"
+        self.assertIn("ValueError: gone, the editor in EDITOR, is missing or not executable", self.open().stderr)
+        del os.environ["EDITOR"]
+        none = "from backend.apps import Gio\nGio.AppInfo.get_default_for_type = lambda *arguments: None"
+        self.assertIn("ValueError: No text editor was found; set VISUAL or EDITOR to yours", self.open(none).stderr)
+        self.assertEqual(list(self.capture.iterdir()), [])
+
+    def test_the_default_editor_is_recorded_by_its_entry(self):
+        del os.environ["EDITOR"]
+        self.prefer("writer")
+        os.environ["LAUNCHER_ACTIONS"] = f"record:{self.intents_file}"
+        self.assertEqual(self.open().returncode, 0)
+        intent, = self.intents()
+        self.assertEqual((intent["action"], intent["path"], intent["id"]),
+                         ("open-repository", str(self.repository), "writer.desktop"))
+
+
+class TerminalCommandTests(LauncherTestCase):
+    def test_the_first_installed_terminal_is_taken_without_the_variable(self):
+        del os.environ["TERMINAL"]
+        empty = self.root / "empty"
+        empty.mkdir()
+        os.environ["PATH"] = str(empty)
+        with self.assertRaisesRegex(ValueError, "No terminal was found; set TERMINAL to yours"):
+            terminal_command()
+        for name in ("konsole", "kitty", "xdg-terminal-exec"):
+            write_executable(empty / name)
+            self.assertEqual(terminal_command(), [name, "-e"])

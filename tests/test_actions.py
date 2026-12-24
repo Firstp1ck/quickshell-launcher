@@ -80,18 +80,16 @@ class LiveActionTests(LauncherTestCase):
         self.assertEqual((program["fds"], program["own_session"]), (NULL, True))
         self.assertEqual(program["cwd"], str(self.home))
 
-    def test_paths_web_and_repositories(self):
-        self.use_live_actions("dolphin", "xdg-open", "kitty")
+    def test_paths_and_web(self):
+        self.use_live_actions("xdg-open")
         live = actions_from_environment()
         document = self.home / "a file.txt"
         document.touch()
         for start, name, arguments in (
-                (lambda: live.open_path(str(self.home)), "dolphin", [str(self.home)]),
+                (lambda: live.open_path(str(self.home)), "xdg-open", [str(self.home)]),
                 (lambda: live.open_path(str(document)), "xdg-open", [str(document)]),
                 (lambda: live.web_search("a&b c=d/ü?"), "xdg-open",
-                 ["https://duckduckgo.com/?q=a%26b+c%3Dd%2F%C3%BC%3F"]),
-                (lambda: live.open_repository("/code/x"), "kitty",
-                 ["--working-directory", "/code/x", "-e", "nvim", "."])):
+                 ["https://duckduckgo.com/?q=a%26b+c%3Dd%2F%C3%BC%3F"])):
             with self.subTest(arguments=arguments):
                 count = len(list(self.capture.iterdir()))
                 start()
@@ -268,7 +266,7 @@ live.start_application('terminal.desktop')
 
 class RecordingTests(LauncherTestCase):
     def test_every_intent_is_recorded_and_nothing_runs(self):
-        self.fake_programs("dolphin", "xdg-open", "kitty", "wl-copy", "notify-send", "nvim", "wpctl")
+        self.fake_programs("xdg-open", "kitty", "wl-copy", "notify-send", "nvim", "wpctl")
         recorder = actions_from_environment()
         self.assertIsInstance(recorder, RecordingActions)
         secret = "canary password\nline two"
@@ -290,9 +288,10 @@ class RecordingTests(LauncherTestCase):
         self.assertEqual((intents[0]["length"], intents[0]["sha256"]),
                          (len(secret), hashlib.sha256(secret.encode()).hexdigest()))
         self.assertEqual(intents[1]["id"], "editor.desktop")
-        self.assertEqual(intents[2]["argv"], ["dolphin", str(self.home)])
+        self.assertEqual(intents[2]["argv"], ["xdg-open", str(self.home)])
         self.assertEqual(intents[3]["argv"], ["xdg-open", "https://duckduckgo.com/?q=x+y"])
-        self.assertEqual(intents[4]["argv"], ["kitty", "--working-directory", "/code/x", "-e", "nvim", "."])
+        self.assertEqual(intents[4]["argv"], ["kitty", "-e", "nvim", "."])
+        self.assertEqual(intents[4]["path"], "/code/x")
         self.assertEqual(intents[5]["argv"], ["notify-send", "Launcher", "hello"])
         self.assertNotIn("canary", self.intents_file.read_text())
         self.assertEqual(self.intents_file.stat().st_mode & 0o777, 0o600)
