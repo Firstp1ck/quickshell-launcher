@@ -18,6 +18,10 @@ case $release_state in
 esac
 if git show-ref --verify --quiet "refs/tags/$tag"; then
     [[ ${2:-} == --replace-unpublished-tag ]] || fail "$tag exists; look at its workflow run instead of moving it"
+    # A run that is under way was started for the commit the tag points to now.
+    active=$(gh api --paginate "repos/{owner}/{repo}/actions/workflows/appimage.yml/runs" \
+        --jq '.workflow_runs[] | select(.status != "completed") | .html_url') || fail 'the workflow runs could not be read'
+    [[ -z $active ]] || fail "a run of the workflow has not ended; cancel it or wait for it, then try again: $active"
     old_tag=$(git rev-parse "refs/tags/$tag")
     git tag -f -a "$tag" -m "Quickshell Launcher $version"
     git push --force-with-lease="refs/tags/$tag:$old_tag" origin "refs/tags/$tag"

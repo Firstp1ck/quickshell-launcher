@@ -36,7 +36,9 @@ case "$1" in
     api)
         test "${RELEASE_API_FAIL:-0}" = 0
         case "$*" in
-            *'map('*) test -z "${RELEASE_STATE:-}" && echo 0 || echo 1 ;;
+            */actions/workflows/appimage.yml/runs*)
+                test "${RUNS_FAIL:-0}" = 0
+                test -z "${ACTIVE_RUN:-}" || printf '%s\\n' "$ACTIVE_RUN" ;;
             *) printf '%s\\n' "${RELEASE_STATE:-}" ;;
         esac ;;
     workflow) printf '%s\\n' "$*" > "$RELEASE_DISPATCH" ;;
@@ -97,6 +99,15 @@ esac
         self.assertEqual(self.remote_tag(), self.original_tag)
         self.assertFalse((self.root / "dispatch").exists())
 
+    def test_a_run_that_has_not_ended_keeps_the_tag(self):
+        for problem in ({"ACTIVE_RUN": "https://example.invalid/runs/1"}, {"RUNS_FAIL": "1"}):
+            with self.subTest(**problem):
+                result = self.release("true", "--replace-unpublished-tag", **problem)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(problem.get("ACTIVE_RUN", "could not be read"), result.stderr)
+                self.assertEqual(self.remote_tag(), self.original_tag)
+                self.assertFalse((self.root / "dispatch").exists())
+
     def test_api_failure_cannot_move_tag(self):
         result = self.release("", "--replace-unpublished-tag", RELEASE_API_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
@@ -107,8 +118,11 @@ esac
 class PublishTest(unittest.TestCase):
     FILES = [f"Quickshell_Launcher-{name}{end}" for name in ("0.1.0-x86_64.AppImage", "corresponding-sources.tar") for end in ("", ".sha256")]
 
-    def publish(self, state):
-        """Run the script against a gh that keeps the uploaded names. Return its result and those names."""
+    COMMIT, OTHER = "a" * 40, "b" * 40
+
+    def publish(self, state, tag=COMMIT, tag_after_upload=None, annotated=True):
+        """Run the script against a gh that keeps what was uploaded. Return its result, those names and whether the
+        release is public. The tag leads to these commits, and an empty one cannot be read."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for directory in ("packaging", "backend", "releases", "bin", "dist"):
@@ -124,26 +138,50 @@ class PublishTest(unittest.TestCase):
             fake.write_text('''#!/bin/bash
 set -eu
 case "$1 $2" in
+    "api repos/{owner}/{repo}/git/ref/tags/v0.1.0") test -s "$TAG"; if test -n "$ANNOTATED"; then echo "tag 0123"; else echo "commit $(cat "$TAG")"; fi ;;
+    "api repos/{owner}/{repo}/git/tags/0123") cat "$TAG" ;;
     "api "*) printf '%s\\n' "$RELEASE_STATE" ;;
-    "release create"|"release upload") for each in "${@:4}"; do case $each in Quickshell_*) [[ $each == *' '* ]] || { test -f "$each"; echo "$each"; } ;; esac; done > "$UPLOADED" ;;
+    "release create"|"release upload") for each in "${@:4}"; do case $each in Quickshell_*) [[ $each == *' '* ]] || { test -f "$each"; echo "$each"; } ;; esac; done > "$UPLOADED"
+        printf '%s' "$TAG_AFTER_UPLOAD" > "$TAG" ;;
     "release view") cat "$UPLOADED" ;;
-    "release edit") ;;
+    "release edit") [[ " $* " != *" v0.1.0 --draft=false "* ]] || touch "$PUBLIC" ;;
     *) exit 2 ;;
 esac
 ''')
             fake.chmod(0o755)
-            uploaded = root / "uploaded"
+            uploaded, public = root / "uploaded", root / "public"
+            (root / "tag").write_text(tag)
             result = subprocess.run(["bash", "packaging/publish-release.sh", "v0.1.0", "dist"], cwd=root, capture_output=True, text=True, timeout=10,
                                     env=dict(os.environ, PATH=str(fake.parent) + os.pathsep + os.environ["PATH"], PYTHONDONTWRITEBYTECODE="1",
-                                             RELEASE_STATE=state, UPLOADED=str(uploaded)))
-            return result, uploaded.read_text().split() if uploaded.exists() else []
+                                             RELEASE_STATE=state, UPLOADED=str(uploaded), PUBLIC=str(public), TAG=str(root / "tag"),
+                                             TAG_AFTER_UPLOAD=tag if tag_after_upload is None else tag_after_upload,
+                                             ANNOTATED="1" if annotated else "", GITHUB_SHA=self.COMMIT))
+            return result, uploaded.read_text().split() if uploaded.exists() else [], public.exists()
 
     def test_the_appimage_and_the_sources_are_separate_downloads(self):
         for state in ("", "true"):
             with self.subTest(draft=state):
-                result, uploaded = self.publish(state)
-                self.assertEqual((result.returncode, uploaded), (0, self.FILES), result.stderr)
+                result, uploaded, public = self.publish(state)
+                self.assertEqual((result.returncode, uploaded, public), (0, self.FILES, True), result.stderr)
+
+    def test_a_tag_without_a_message_is_read_too(self):
+        self.assertEqual(self.publish("", annotated=False)[2], True)
+        self.assertEqual(self.publish("", tag=self.OTHER, annotated=False)[1:], ([], False))
+
+    def test_a_tag_that_moved_or_cannot_be_read_prevents_the_upload(self):
+        for tag in (self.OTHER, ""):
+            for state in ("", "true"):
+                with self.subTest(tag=tag, draft=state):
+                    result, uploaded, public = self.publish(state, tag=tag)
+                    self.assertEqual((result.returncode, uploaded, public), (1, [], False))
+                    self.assertIn("v0.1.0", result.stderr)
+
+    def test_a_tag_that_moves_during_the_upload_keeps_the_draft_private(self):
+        for tag in (self.OTHER, ""):
+            with self.subTest(tag=tag):
+                result, uploaded, public = self.publish("", tag_after_upload=tag)
+                self.assertEqual((result.returncode, uploaded, public), (1, self.FILES, False))
 
     def test_a_published_release_is_not_replaced(self):
-        result, uploaded = self.publish("false")
-        self.assertEqual((result.returncode, uploaded), (1, []))
+        result, uploaded, public = self.publish("false")
+        self.assertEqual((result.returncode, uploaded, public), (1, [], False))
