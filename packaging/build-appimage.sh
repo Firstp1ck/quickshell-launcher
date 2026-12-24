@@ -88,7 +88,7 @@ if [[ ${RUN_TESTS:-0} == 1 ]]; then
     copy=/srv/launcher-tests
     rm -rf "${copy:?}"
     mkdir -p "$copy" "$work/tests"
-    tar -C "$repo" --exclude=./.git --exclude=./dist --exclude=./work --exclude=./cache -cf - . | tar -C "$copy" --no-same-owner -xf -
+    tar -C "$repo" --exclude=./.git --exclude=./dist --exclude=./work --exclude=./cache --exclude=./build -cf - . | tar -C "$copy" --no-same-owner -xf -
     chown -R nobody:nogroup "$copy"
     rm -f "$work"/tests/*.log
     failed=0
