@@ -1,6 +1,5 @@
-# Vendored from ~/.dotfiles/.config/hypr/scripts/wofi_engine.py at dotfiles
-# commit 68d8fc5c. Names, catalogs, expressions, messages and control flow follow
-# that file so the two stay comparable; keep changes here as small as possible.
+# Ported from the engine of the author's earlier Wofi launcher. Names, catalogs, expressions and messages
+# still follow that file, which is why some of them read differently from the rest of the backend.
 """Search, conversion, clipboard, repository, and desktop-action helpers."""
 
 import ast
