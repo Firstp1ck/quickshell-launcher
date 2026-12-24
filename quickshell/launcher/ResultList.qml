@@ -8,14 +8,10 @@ ListView {
     required property Theme theme
     property var rows: []
     property int selected: -1
-    property int revision: 0
     property var iconSource: () => ""
     property real head: 0 // the height of the window over the list
 
     signal clicked(int index)
-
-    // Keeps delegates alive across queries by resizing the model in place instead of resetting a JS array model.
-    ListModel { id: backing }
 
     function selectable(index) { return !!rows[index] && rows[index].kind !== "message" }
 
@@ -27,18 +23,8 @@ ListView {
         const inView = selected * theme.row < top + height && (selected + 1) * theme.row > top
         cancelFlick()
         rows = next
-        const target = next.length
-        const have = backing.count
-        if (target < have) {
-            backing.remove(target, have - target)
-        } else if (target > have) {
-            const added = new Array(target - have)
-            for (let i = 0; i < added.length; i++) added[i] = {}
-            backing.append(added)
-        }
-        revision += 1
         selected = kept >= 0 ? kept : next.findIndex(each => each.kind !== "message")
-        if (target !== have) forceLayout()
+        forceLayout()
         positionViewAtBeginning()
         if (kept >= 0) contentY = originY + (inView ? Scroll.reveal : Scroll.limit)(top, height, next.length * theme.row, kept * theme.row, theme.row)
     }
@@ -62,7 +48,8 @@ ListView {
         contentY = originY + Scroll.follow(contentY - originY, height, rows.length * theme.row, selected * theme.row, theme.row, down)
     }
 
-    model: backing
+    // New rows get new items: a row under a pressed button or an open tooltip must not turn into another one.
+    model: rows
     clip: true
     // The app keeps its own selection, because the view would scroll to its current item.
     currentIndex: -1
@@ -76,7 +63,6 @@ ListView {
     delegate: ResultRow {
         theme: list.theme
         width: ListView.view.width
-        modelData: list.revision >= 0 ? (list.rows[index] ?? ({kind: "message", title: ""})) : ({kind: "message", title: ""})
         selected: index === list.selected
         head: list.head
         iconUrl: modelData.kind === "app" && modelData.icon ? list.iconSource(modelData.icon) : ""

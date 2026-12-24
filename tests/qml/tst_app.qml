@@ -1181,32 +1181,24 @@ TestCase {
         wait(30)
         compare(stage.results.height, height)
     }
-    function test_reused_delegates_update_all_row_fields() {
-        app.iconSource = name => name ? Qt.resolvedUrl("dot.svg") : ""
-        start([
-            {kind: "app", title: "Editor", detail: "Text editor", icon: "edit"},
-            {kind: "message", title: "Warning note", detail: "Check disk", tone: "warning"},
-        ])
-        const first = stage.row(0)
-        const second = stage.row(1)
-        tryCompare(findChild(first, "icon"), "status", Image.Ready)
-        compare(findChild(first, "title").text, "Editor")
-        compare(findChild(second, "title").text, "Warning note")
-        verify(Qt.colorEqual(findChild(second, "title").color, app.theme.warning))
+    // Rows that replace others
 
-        field().text = "x"
-        rows([
-            {kind: "message", title: "Error note", detail: "Failed", tone: "error"},
-            {kind: "path", title: "File: notes.txt", detail: "/home/robin/notes.txt"},
-        ])
-        compare(stage.row(0), first)
-        compare(stage.row(1), second)
-        compare(findChild(first, "title").text, "Error note")
-        compare(findChild(first, "detail").text, "Failed")
-        verify(Qt.colorEqual(findChild(first, "title").color, app.theme.error))
-        compare(findChild(first, "icon").source.toString(), "")
-        compare(findChild(second, "title").text, "File: notes.txt")
-        compare(findChild(second, "detail").text, "/home/robin/notes.txt")
-        compare(app.selected, 1)
+    function test_a_press_does_not_activate_the_row_that_replaced_it() {
+        start([{kind: "path", title: "File: old.txt"}, {kind: "path", title: "File: other.txt"}])
+        mousePress(stage.row(0))
+        app.receive({event: "changed", modes: ["main"]})
+        rows([{kind: "path", title: "File: different.txt"}, {kind: "path", title: "File: new.txt"}])
+        stage.sent = []
+        mouseRelease(stage.row(0))
+        compare(stage.sent, [])
+    }
+    function test_a_tip_does_not_pass_to_the_row_that_replaced_it() {
+        const long = "/home/robin/" + "folder/".repeat(40)
+        start([{kind: "path", title: "File: old.txt", detail: long + "old.txt"}])
+        mouseMove(stage.row(0))
+        tryVerify(() => findChild(stage.row(0), "tip")?.opened, 1500)
+        app.receive({event: "changed", modes: ["main"]})
+        rows([{kind: "path", title: "File: new.txt", detail: long + "new.txt"}])
+        verify(!findChild(stage.row(0), "tip")?.opened)
     }
 }
