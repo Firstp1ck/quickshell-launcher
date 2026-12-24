@@ -113,7 +113,7 @@ State: `open`, `built`, `verified`, `limited`. Evidence is filled in during the 
 | 18 | A path that has disappeared shows an error and the launcher stays open. | 1, 2 | | open |
 | 19 | Missing index or changed roots: "Building file suggestions…" and the list updates by itself when the index is ready. | 1, 3 | | open |
 | 20 | Web search opens DuckDuckGo with the URL-encoded query; empty text shows a hint. | 1 | | open |
-| 21 | `6*10`, `2^10`, `sqrt(81)`, `sin(pi/2)` give 60, 1024, 9, 1; a leading `=` is ignored; Enter copies the value only. | 1 | | open |
+| 21 | `6*10`, `2^10`, `sqrt(81)`, `sin(pi/2)` give 60, 1024, 9 and 1 (shown as `1.00000000000`, as today); a leading `=` is ignored; Enter copies the value only. | 1 | | open |
 | 22 | Incomplete or invalid expressions show a message and copy nothing. | 1 | | open |
 | 23 | Nine conversion categories and 154 currencies. | 1 | | open |
 | 24 | Conversion search matches names, codes and aliases (`franc`, `pounds`, `kg`). | 1 | | open |
@@ -196,7 +196,9 @@ Workers are Claude Opus 5.6 at medium effort. Task branch `feat/launcher` in the
 
 Order: 0, 1a and 2 in parallel → 1b → 3 → 4.
 
-Progress: wave 0 merged into `feat/launcher` at `fe9003b` (2026-12-24). Waves 1a and 2 started before the edge-case search ended; its accepted findings were sent to both workers as a follow-up.
+Progress: wave 0 merged into `feat/launcher` at `fe9003b` (2026-12-24). Waves 1a and 2 started before the edge-case search ended; its accepted findings were sent to both workers as a follow-up. Wave 2 merged at `ef35d54` (`qmllint` clean, 122 offscreen tests, re-run by the orchestrator). Wave 1a merged at `bb8b559` (130 tests, re-run by the orchestrator; the worker also compared the old and the new engine on 1,020 queries across all modes without a difference).
+
+Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps its display `1.00000000000`; the calculator rejects numbers of 1e100 or more only when typed, not as results (E15 named this limit imprecisely). The interface sends main-menu queries without the 100 ms pause; the measured phase treats that as part of its baseline.
 
 ## Review and later phases
 
