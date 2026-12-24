@@ -501,8 +501,8 @@ class UseTest(LiveTestCase):
 
     def test_a_held_escape_goes_back_only_once(self):
         self.open_launcher()
-        self.hold("Down")
-        self.assertGreater(self.snapshot()["selected"], 2)  # Keys do repeat here.
+        self.hold("x")
+        self.assertGreater(self.snapshot()["gen"], 2)  # Keys do repeat here: every one asks again.
         self.session.press("Escape")
         self.wait_closed()
         self.open_launcher()
