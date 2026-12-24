@@ -85,6 +85,8 @@ The window was hidden. The helper cancels the session's queries and its reposito
 
 A quick action of this session whose `close` effect was written starts now. The helper waits at most 2 s for the request; an `open` of a newer session counts like it, because the interface hides the window of the old session first. If neither arrives in time, the helper does not run the action and says so in a desktop notification: the window may still be on screen, and the user chose the action for a screen without it.
 
+The rule covers the window of the opening in which the action was chosen. A launcher that the user opens again while the child still waits its 0.2 s, or later while a picker runs, is on screen with the command; the helper does not hold a started action back for it.
+
 ### `trace`
 
 ```json
