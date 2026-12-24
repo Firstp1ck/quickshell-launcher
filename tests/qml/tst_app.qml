@@ -76,29 +76,34 @@ TestCase {
         keyClick(Qt.Key_Escape)
         compare(stage.closings, 1) // the earlier mode is forgotten
     }
-    function test_hide_closes_and_drops_clipboard_rows() {
+    function test_hide_empties_rows_and_text_data() {
+        return ["clipboard", "files", "calculator"].map(mode => ({tag: mode}))
+    }
+    function test_hide_empties_rows_and_text(data) {
         start()
-        enter("clipboard", names(["private"], "clipboard"))
+        enter(data.tag, names(["private"]), "")
+        field().text = "secret"
+        rows(names(["private"]))
+        stage.sent = []
         app.hide()
         compare(stage.sent, [{op: "close", session: 1}])
-        compare(app.rows, [])
-        rows(names(["late"], "clipboard"))
+        compare([app.rows, stage.results.count, app.text, field().text, app.stack], [[], 0, "", "", []])
+        verify(!JSON.stringify(app.mainRows).includes("private"))
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(field().text, "") // undo does not bring it back
+        rows(names(["late"]))
         compare(app.rows, [])
         app.hide()
         compare(stage.sent.length, 1)
-    }
-    function test_hide_drops_clipboard_rows_left_on_screen_after_back() {
-        start()
-        enter("clipboard", names(["private"], "clipboard"))
-        keyClick(Qt.Key_Escape)
-        compare(app.rows[0].title, "private")
-        app.hide()
-        compare(app.rows, [])
-    }
-    function test_hide_keeps_other_rows() {
-        start()
-        app.hide()
+        app.show()
         compare(app.rows, paths)
+    }
+    function test_hide_empties_a_filtered_main_menu() {
+        start()
+        field().text = "abc"
+        rows(names(["filtered"]))
+        app.hide()
+        compare([app.rows, field().text, app.mainRows], [[], "", paths])
     }
     function test_hide_stops_a_paused_query() {
         start()
@@ -122,6 +127,13 @@ TestCase {
         keyClick(Qt.Key_Up)
         compare(app.selected, 3)
         compare(stage.sent, [])
+    }
+    function test_first_selection_behind_a_message() {
+        start()
+        enter("conversions", [{kind: "message", title: "Unknown currency code: CHR"}].concat(names(["10 CHF to EUR", "10 CHF to USD"], "complete")))
+        compare(app.selected, 1)
+        keyClick(Qt.Key_Return)
+        compare(stage.next().row, 1)
     }
     function test_only_messages() {
         start([{kind: "message", title: "nothing"}])
@@ -263,9 +275,67 @@ TestCase {
     function test_pause_blocks_activation() {
         start()
         enter("calculator")
-        field().text = "1+1"
+        const gen = app.generation
+        keyClick("1")
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Tab)
+        stage.click(1)
+        compare(app.generation, gen + 1) // before anything is sent
+        compare(stage.sent, [])
+        compare(stage.next(), {op: "query", session: 1, gen: gen + 1, mode: "calculator", text: "1"})
         keyClick(Qt.Key_Return)
         compare(stage.sent, [])
+        rows(paths)
+        keyClick(Qt.Key_Return)
+        compare(ops(), ["activate"])
+    }
+    function test_text_is_not_trimmed() {
+        start()
+        for (const key of [" ", "a", " "]) keyClick(key)
+        compare(stage.sent.map(each => each.text), [" ", " a", " a "])
+        rows(paths)
+        enter("clipboard")
+        field().text = "  "
+        compare(stage.next().text, "  ")
+    }
+    function test_click_after_a_mode_change() {
+        start()
+        stage.click(0)
+        effect("mode", {mode: "quick:session", text: "", placeholder: "", back: "← Quick Actions"})
+        stage.next()
+        stage.next()
+        rows(paths)
+        stage.click(0)
+        compare(stage.sent, [])
+        wait(150)
+        stage.click(0)
+        compare(stage.sent, []) // an ignored click does not extend the time
+        tryCompare(app, "clicksIgnored", false, 390)
+        stage.click(0)
+        compare(ops(), ["activate"])
+    }
+    function test_click_after_going_back() {
+        start()
+        enter("files")
+        tryCompare(app, "clicksIgnored", false)
+        keyClick(Qt.Key_Escape)
+        stage.next()
+        rows(paths)
+        stage.click(0)
+        compare(stage.sent, [])
+        keyClick(Qt.Key_Return)
+        compare(ops(), ["activate"])
+    }
+    function test_keyboard_after_a_mode_change() {
+        start()
+        keyClick(Qt.Key_Return)
+        effect("mode", {mode: "quick:session", text: "", placeholder: "", back: "← Quick Actions"})
+        stage.next()
+        stage.next()
+        rows(paths)
+        verify(app.clicksIgnored)
+        keyClick(Qt.Key_Return)
+        compare(ops(), ["activate"])
     }
     function test_old_rows_are_ignored() {
         start()
@@ -326,6 +396,30 @@ TestCase {
         compare(stage.closings, 0)
         keyClick(Qt.Key_Escape)
         compare(stage.closings, 1)
+    }
+    function test_three_levels() {
+        const search = "Search all conversions, or choose a category…"
+        start()
+        keyClick(Qt.Key_Return)
+        effect("mode", {mode: "conversions", text: "", placeholder: search, back: "← Back"})
+        tryVerify(() => ops().includes("query"))
+        rows(paths)
+        field().text = "franc"
+        tryVerify(() => stage.sent.filter(each => each.op === "query").length === 2)
+        rows(paths)
+        keyClick(Qt.Key_Return)
+        effect("mode", {mode: "convert:currency", text: "1 CHF to ", placeholder: "Currency: select a source…", back: "← Conversions"})
+        const back = stage.findChild("back")
+        compare(back.text, "← Conversions")
+        stage.sent = []
+        keyClick(Qt.Key_Escape)
+        compare([app.mode, field().text, field().placeholderText, back.text], ["conversions", "franc", search, "← Back"])
+        verify(back.visible)
+        compare([stage.next().text, stage.sent.length], ["franc", 0])
+        rows(paths)
+        keyClick(Qt.Key_Escape)
+        compare([app.mode, field().text, field().placeholderText, back.visible], ["main", "", "Search applications…", false])
+        compare(status().text, "Enter launches/opens submenu · Tab completes · Esc closes")
     }
     function test_text_effect() {
         start()
@@ -409,6 +503,58 @@ TestCase {
         compare(field().text, "1 CHF")
         compare(app.rows, paths)
     }
+    function test_changed_is_quiet_and_inactive() {
+        start()
+        enter("files")
+        const hint = status().text
+        app.receive({event: "changed", modes: ["files"]})
+        keyClick(Qt.Key_Return)
+        stage.click(1)
+        compare(ops(), ["query"])
+        wait(200)
+        compare([status().text, app.rows], [hint, paths])
+        rows(paths)
+        keyClick(Qt.Key_Return)
+        compare(ops(), ["query", "activate"])
+    }
+    function test_changed_during_a_query_of_the_user() {
+        start(many(5))
+        keyClick(Qt.Key_Down)
+        field().text = "a"
+        app.receive({event: "changed", modes: ["*"]})
+        tryCompare(status(), "text", "Updating suggestions…", 500)
+        rows(paths)
+        compare(app.selected, 0) // these are the rows of a new text
+        app.receive({event: "changed", modes: ["*"]})
+        field().text = "ab"
+        tryCompare(status(), "text", "Updating suggestions…", 500)
+    }
+    function test_changed_keeps_the_selection_data() {
+        const note = {kind: "message", title: "note"}
+        return [{tag: "still there", rows: many(6), selected: 3},
+                {tag: "shorter", rows: many(3), selected: 0},
+                {tag: "now a message", rows: [note, ...many(2), note, ...many(2)], selected: 1},
+                {tag: "only messages", rows: [note], selected: -1}]
+    }
+    function test_changed_keeps_the_selection(data) {
+        start(many(5))
+        for (let count = 0; count < 3; count++) keyClick(Qt.Key_Down)
+        app.receive({event: "changed", modes: ["main"]})
+        rows(data.rows)
+        compare(app.selected, data.selected)
+    }
+    function test_changed_keeps_the_position() {
+        start(many(40))
+        for (let count = 0; count < 20; count++) keyClick(Qt.Key_Down)
+        const top = stage.results.contentY
+        verify(top > 0)
+        app.receive({event: "changed", modes: ["main"]})
+        rows(many(41))
+        compare([app.selected, stage.results.contentY], [20, top])
+        app.receive({event: "changed", modes: ["main"]})
+        rows(many(21))
+        compare([app.selected, stage.results.contentY], [20, 21 * 46 - stage.results.height])
+    }
     function test_changed_while_hidden() {
         start()
         app.hide()
@@ -463,6 +609,55 @@ TestCase {
         compare(stage.sent, [])
         app.show()
         compare(ops(), ["open"])
+    }
+    function test_helper_restarts_after_the_window_closed() {
+        start()
+        app.helperStopped()
+        compare(stage.restarts, [3000])
+        app.hide()
+        app.helperStarted()
+        compare(stage.sent, []) // no `close` to the dead helper, no `open` for the closed session
+        app.show()
+        compare(stage.sent, [{op: "open", session: 2}])
+    }
+    function test_three_exits_in_a_row() {
+        start()
+        const exit = () => { app.helperStarted(); app.helperStopped() }
+        app.helperStopped()
+        exit()
+        compare([stage.restarts, status().text], [[3000, 3000], "Search stopped. Restarting…"])
+        exit()
+        compare(stage.restarts, [3000, 3000])
+        compare([app.helperUnavailable, status().text], [true, "Search is unavailable. Reopen the launcher to retry."])
+        verify(Qt.colorEqual(status().color, app.theme.error))
+        compare(app.rows, paths)
+        app.hide()
+        compare(stage.restarts.length, 2)
+        stage.sent = []
+        app.show()
+        compare(stage.restarts, [3000, 3000, 0])
+        verify(!app.helperUnavailable)
+        compare(stage.sent, [])
+        app.helperStarted()
+        compare(stage.sent, [{op: "open", session: 2}])
+        app.helperStopped() // counts from the start again
+        compare(stage.restarts, [3000, 3000, 0, 3000])
+    }
+    function test_rows_between_exits() {
+        start()
+        for (let count = 0; count < 5; count++) {
+            app.helperStopped()
+            compare(status().text, "Search stopped. Restarting…")
+            app.helperStarted()
+            rows(paths)
+        }
+        compare(stage.restarts, [3000, 3000, 3000, 3000, 3000])
+    }
+    function test_exits_while_hidden() {
+        for (let count = 0; count < 3; count++) app.helperStopped()
+        compare(stage.restarts, [3000, 3000])
+        app.show()
+        compare(stage.restarts, [3000, 3000, 0])
     }
     function test_shown_before_the_first_helper() {
         app.helperRunning = false

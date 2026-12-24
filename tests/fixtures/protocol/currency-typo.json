@@ -1,0 +1,48 @@
+{
+  "about": "An unknown code. The first row explains it, so the second one is selected.",
+  "steps": [
+    {"do": "show"},
+    {"send": {"op": "open", "session": 1}},
+    {"receive": {"event": "rows", "session": 1, "gen": 0, "rows": [
+      {"kind": "submenu", "title": "Find files and directories"},
+      {"kind": "submenu", "title": "Search the web"},
+      {"kind": "submenu", "title": "Convert currencies and units"},
+      {"kind": "submenu", "title": "Calculate"},
+      {"kind": "submenu", "title": "Clipboard history"},
+      {"kind": "submenu", "title": "Repositories"},
+      {"kind": "submenu", "title": "Quick actions"},
+      {"kind": "app", "title": "Archive Box", "detail": "Create and extract archives", "icon": "archive-box"},
+      {"kind": "app", "title": "Blue Notebook", "detail": "Take notes in plain text", "icon": "blue-notebook"},
+      {"kind": "app", "title": "Cedar Mail", "detail": "Read and write email", "icon": "cedar-mail"},
+      {"kind": "app", "title": "Drift Player", "icon": "drift-player"},
+      {"kind": "app", "title": "Ember Terminal", "detail": "Command line", "icon": "/home/robin/.local/share/icons/ember.png"},
+      {"kind": "app", "title": "Fern Paint", "detail": "Draw and edit pictures"},
+      {"kind": "app", "title": "Glass Browser", "detail": "Browse the web", "icon": "glass-browser"},
+      {"kind": "app", "title": "Harbor Files", "detail": "Manage files and folders", "icon": "harbor-files"},
+      {"kind": "app", "title": "Iris Photos", "detail": "View and sort photos", "icon": "iris-photos"},
+      {"kind": "app", "title": "Juniper Calendar", "detail": "Plan your days", "icon": "juniper-calendar"}
+    ]}},
+    {"do": "click", "row": 2},
+    {"send": {"op": "activate", "session": 1, "gen": 0, "row": 2, "key": "enter"}},
+    {"receive": {"event": "effect", "session": 1, "gen": 0, "effect": "mode", "mode": "conversions", "text": "", "placeholder": "Search all conversions, or choose a category…", "back": "← Back"}},
+    {"send": {"op": "query", "session": 1, "gen": 1, "mode": "conversions", "text": ""}},
+    {"receive": {"event": "rows", "session": 1, "gen": 1, "rows": [
+      {"kind": "submenu", "title": "Currency", "detail": "CHF, EUR, USD, GBP, JPY, CAD …"},
+      {"kind": "submenu", "title": "Weight", "detail": "kg, g, mg, lb, oz, t"},
+      {"kind": "submenu", "title": "Length", "detail": "m, km, cm, mm, mi, yd …"},
+      {"kind": "submenu", "title": "Temperature", "detail": "degC, degF, K"},
+      {"kind": "submenu", "title": "Volume", "detail": "L, mL, gal, qt, pt, cup …"},
+      {"kind": "submenu", "title": "Time", "detail": "s, min, h, day, week, month …"},
+      {"kind": "submenu", "title": "Area", "detail": "m^2, km^2, ha, acre, ft^2"},
+      {"kind": "submenu", "title": "Speed", "detail": "km/h, m/s, mph, knot"},
+      {"kind": "submenu", "title": "Data size", "detail": "B, kB, MB, GB, TB, KiB …"}
+    ]}},
+    {"do": "text", "text": "10 CHR to EUR"},
+    {"send": {"op": "query", "session": 1, "gen": 2, "mode": "conversions", "text": "10 CHR to EUR"}},
+    {"receive": {"event": "rows", "session": 1, "gen": 2, "rows": [
+      {"kind": "message", "title": "Unknown currency code: CHR", "detail": "Choose a suggested currency code below", "tone": "warning"},
+      {"kind": "complete", "title": "10 CHF to EUR", "detail": "Swiss franc"},
+      {"kind": "complete", "title": "10 CUP to EUR", "detail": "Cuban peso"}
+    ]}}
+  ]
+}
