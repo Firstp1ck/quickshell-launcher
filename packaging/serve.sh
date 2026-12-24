@@ -7,13 +7,33 @@
 [[ $root != */appimage_extracted_*/* ]] ||
     fail "the launcher cannot keep running from an AppImage that is unpacked for one call. Run the AppImage with --appimage-extract-and-run --install, then use ~/.local/bin/quickshell-launcher"
 
-# Built beside the target and moved, so no instance ever loads half a copy.
-rm -rf -- "$served.new"
-if ! { mkdir -p -- "$served.new/quickshell" && cp -R -- "$root/backend" "$served.new/" &&
-    cp -R -- "$root/quickshell/launcher" "$served.new/quickshell/" && rm -rf -- "$served" &&
-    mv -T -- "$served.new" "$served"; }; then
+marker=.quickshell-launcher
+marker_text='# Managed by Quickshell Launcher'
+
+# Tell whether a directory was made here. A symlink proves nothing about who made it.
+ours() {
+    [[ -d $1 && ! -L $1 && -f $1/$marker && ! -L $1/$marker && $(<"$1/$marker") == "$marker_text" ]]
+}
+
+if [[ -e $served || -L $served ]] && ! ours "$served"; then
+    fail "this belongs to something else and is not touched: $served"
+fi
+# Left behind by starts that were interrupted. The start lock is held, so no other start uses them.
+for left in "$served".??????; do
+    if ours "$left"; then rm -rf -- "$left"; fi
+done
+
+# Built beside the target and moved, so no instance ever loads half a copy. The old one is moved away as a whole,
+# because an interrupted removal could take its marker and leave the rest.
+staged=$(mktemp -d -- "$served.XXXXXX") || fail "no directory could be made beside $served"
+if ! { printf '%s\n' "$marker_text" >"$staged/$marker" && mkdir -p -- "$staged/new/quickshell" &&
+    cp -- "$staged/$marker" "$staged/new/" && cp -R -- "$root/backend" "$staged/new/" &&
+    cp -R -- "$root/quickshell/launcher" "$staged/new/quickshell/" &&
+    { [[ ! -e $served ]] || mv -T -- "$served" "$staged/old"; } && mv -T -- "$staged/new" "$served"; }; then
+    rm -rf -- "$staged"
     fail "the files of the launcher could not be copied to $served"
 fi
+rm -rf -- "$staged"
 
 # Print the value of a key in a settings file.
 setting() {

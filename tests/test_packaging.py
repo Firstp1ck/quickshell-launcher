@@ -164,6 +164,39 @@ class InstanceTest(BundleTestCase):
         self.succeed("start")
         self.assertFalse((self.served / "backend/left_over.py").exists())
 
+    def test_a_start_does_not_touch_directories_of_others(self):
+        elsewhere = self.root / "elsewhere"
+        write_text(elsewhere, MARKER)
+        marker = self.served / ".quickshell-launcher"
+        for name, make in (("none", lambda: None), ("symlink", lambda: marker.symlink_to(elsewhere)),
+                           ("other text", lambda: marker.write_text("of somebody else"))):
+            with self.subTest(marker=name):
+                write_text(self.served / "file", "of somebody else")
+                make()
+                status, _, errors = self.run_bundle("start")
+                self.assertTrue((self.served / "file").exists())
+                self.assertEqual(status, 1)
+                self.assertIn("belongs to something else", errors)
+            shutil.rmtree(self.served)
+
+    def test_a_start_removes_only_its_own_leftovers(self):
+        write_text(self.runtime / "quickshell-launcher-app.new/file", "of somebody else")
+        write_text(self.runtime / "quickshell-launcher-app.abcdef/file", "of somebody else")
+        write_text(self.runtime / "quickshell-launcher-app.uvwxyz/.quickshell-launcher", MARKER)
+        self.succeed("start")
+        self.assertEqual({path.name for path in self.runtime.glob("quickshell-launcher-app*")},
+                         {f"quickshell-launcher-app{end}" for end in ("", ".new", ".abcdef")})
+
+    def test_a_start_that_cannot_copy_keeps_the_files_that_are_there(self):
+        self.succeed("start")
+        self.succeed("stop")
+        shutil.rmtree(self.bundle / "usr/share/quickshell-launcher/quickshell")
+        status, _, errors = self.run_bundle("start")
+        self.assertEqual(status, 1)
+        self.assertIn("could not be copied", errors)
+        self.assertTrue((self.served / "quickshell/launcher/shell.qml").is_file())
+        self.assertEqual([path.name for path in self.runtime.glob("quickshell-launcher-app*")], [self.served.name])
+
     def test_stop_and_status_before_the_first_start(self):
         self.assertEqual(self.run_bundle("status"), (1, "stopped\n", ""))
         self.succeed("stop")
