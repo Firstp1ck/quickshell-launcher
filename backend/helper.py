@@ -7,6 +7,7 @@ held up by a QML that stopped reading. `Helper.lock` guards the session and the 
 per-opening state, and events that depend on them are sent while holding it.
 """
 
+from dataclasses import replace
 import os
 from queue import Empty, SimpleQueue
 import signal
@@ -253,7 +254,9 @@ class Helper:
             # Rows exist only once those of the newest generation were sent.
             if (session and request["session"] == session.number and request["gen"] == session.generation
                     and session.rows is not None and 0 <= request["row"] < len(session.rows)):
-                suggestion, mode = session.rows[request["row"]], session.mode
+                # Without its texts: the queue can outlive the session, and they may be clipboard previews.
+                suggestion = replace(session.rows[request["row"]], title="", detail="", icon="")
+                mode = session.mode
         # Refusals go through the worker too, so effects keep the order of the requests.
         self.workers["actions"].submit(self.carry_out, request, suggestion, mode)
 

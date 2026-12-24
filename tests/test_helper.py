@@ -136,6 +136,40 @@ os._exit(0)
 """
 
 
+# Looks through every object of the process for a text, while the activation still waits in the queue.
+QUEUED_CLIPBOARD = """
+import gc, os, sys, threading, time
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace
+wanted = bytes.fromhex(sys.argv[1])  # Not as text, or the search would find itself.
+trace = Trace()
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+helper.start()
+gate = threading.Event()
+helper.workers["actions"].submit(gate.wait, 10)
+def remaining():
+    gc.collect()
+    found = 0
+    for item in gc.get_objects():
+        found += sum(isinstance(part, str) and wanted in part.encode(errors="replace") for part in gc.get_referents(item))
+    return found
+helper.open({"op": "open", "session": 1})
+helper.query({"op": "query", "session": 1, "gen": 1, "mode": "clipboard", "text": ""})
+deadline = time.monotonic() + 10
+while helper.session.rows is None or helper.session.rows[0].kind != "clipboard":
+    assert time.monotonic() < deadline
+    time.sleep(0.01)
+time.sleep(0.1)  # The query worker lets go of its own references after the rows are set.
+before = remaining()
+helper.activate({"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "enter"})
+helper.close({"op": "close", "session": 1})
+print(before > 0, remaining(), file=sys.stderr)
+gate.set()
+helper.workers["actions"].finish(time.monotonic() + 10)
+os._exit(helper.workers["actions"].thread.is_alive())
+"""
+
+
 class QuietTestCase(HelperTestCase):
     """Fresh caches, so that opening finds nothing to refresh and only asked events arrive."""
 
@@ -984,6 +1018,16 @@ class PrivacyTests(QuietTestCase):
         self.assertLessEqual({trace, self.stderr, self.intents_file, self.state / "import.json",
                               self.cache / "exchange-rates.json"}, set(searched))
         self.assertEqual([path for path in searched if canary.encode() in path.read_bytes()], [])
+
+
+    def test_waiting_activation_keeps_no_clipboard_text_after_the_close(self):
+        text = "canary-7f3a"
+        clipboard_database(self.home / ".clipboard.sqlite", [text])
+        result = subprocess.run([sys.executable, "-B", "-c", QUEUED_CLIPBOARD, text.encode().hex()], cwd=PROJECT,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, "True 0\n"))
+        self.assertEqual(json.loads(result.stdout.splitlines()[-1])["effect"], "close")
+        self.assertEqual([intent["sha256"] for intent in self.intents()], [hashlib.sha256(text.encode()).hexdigest()])
 
 
 class TraceTests(QuietTestCase):
