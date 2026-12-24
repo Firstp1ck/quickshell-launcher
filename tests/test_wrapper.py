@@ -320,6 +320,19 @@ class WrapperTest(unittest.TestCase):
         (self.fake / "odd").write_text(f'255 No running instances for "{quoted}"')
         self.assertEqual(self.run_launcher("stop", program=checkout / "bin/quickshell-launcher"), (0, "", ""))
 
+    @unittest.skipUnless(shutil.which("qs"), "qs is missing")
+    def test_stop_understands_how_the_real_qs_quotes_a_path(self):
+        write_executable(self.root / "bin/qs", f'#!{shutil.which("bash")}\nexec {shutil.which("qs")} "$@"\n')
+        for name in ("tab\t", "line\nbreak", 'a "quoted" \\ ü &',
+                     # Qt has names for some of them and writes the others as a number.
+                     "".join(map(chr, (*range(1, 32), 127))) + "f"):
+            with self.subTest(name):
+                checkout = self.root / "checkouts" / name
+                for file in ("bin/quickshell-launcher", "quickshell/launcher/shell.qml"):
+                    (checkout / file).parent.mkdir(parents=True)
+                    shutil.copy(PROJECT / file, checkout / file)
+                self.assertEqual(self.run_launcher("stop", program=checkout / "bin/quickshell-launcher"), (0, "", ""))
+
     def test_a_monitor_name_is_never_an_option(self):
         self.instance("closed")
         for command, name in (("toggle", "-h"), ("toggle", "--help"), ("open", "-1")):

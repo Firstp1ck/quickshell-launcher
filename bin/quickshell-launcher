@@ -126,13 +126,33 @@ start() {
 # Print the time in microseconds. Some locales write the fraction after a comma.
 microseconds() { printf '%s' "${EPOCHREALTIME//[!0-9]/}"; }
 
+# Print a path as qs quotes it, without the quotation marks. Qt also writes characters beyond ASCII that it takes
+# for unprintable as numbers (a zero-width space, for example); bash cannot tell which, so those stay as they are.
+quoted() {
+    local text=$1 code character name
+    text=${text//\\/\\\\}
+    text=${text//\"/\\\"}
+    for code in {1..31} 127; do
+        printf -v character '\\x%x' "$code"
+        printf -v character '%b' "$character"
+        case $code in
+            8) name=b ;;
+            9) name=t ;;
+            10) name=n ;;
+            12) name=f ;;
+            13) name=r ;;
+            *) printf -v name 'u%04X' "$code" ;;
+        esac
+        text=${text//"$character"/"\\$name"}
+    done
+    printf '%s' "$text"
+}
+
 # End the instance, also one that still loads or answers no calls. Only qs can tell when none is left: it reports a
 # failed connection with the same status as a missing instance, so status and output decide together.
 stop() {
-    local deadline=$(($(microseconds) + CALL_SECONDS * 1000000)) left output status answer="" name none
-    # qs quotes the path as Qt does.
-    name=${config//\\/\\\\}
-    none="No running instances for \"${name//\"/\\\"}\""
+    local deadline=$(($(microseconds) + CALL_SECONDS * 1000000)) left output status answer="" none
+    none="No running instances for \"$(quoted "$config")\""
     while left=$((deadline - $(microseconds))) && ((left > 0)); do
         status=0
         # The exponent keeps the fraction free of the decimal sign of the locale.
