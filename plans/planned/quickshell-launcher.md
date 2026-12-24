@@ -305,6 +305,8 @@ Verdict: acceptable after fixes, confidence 97/100. I2, I6, I7 and I9 resolved; 
 
 Protocol notes Sol asked for are in `docs/protocol.md` now: when a query is sent, what stays on screen, how the selection follows a refresh, which effects are applied, the click guard, and an opening while no helper runs. This unit has had its two rounds; the fixes are checked in the final Sol review of the whole candidate.
 
+Fixes for U1–U8 and U10 merged at `41eb8e0` (worker commits `136a9ca`..`5b46cfd`; scope checked and diff read by the orchestrator; on the merged tree 289 unit tests, 171 offscreen interface tests, lint and three live runs in a row pass). Notes: the window remembers the generations of activations the user left by going back, and takes a late `close` only for those; a `close` that arrives just after its helper died therefore no longer hides the window, unless the user had gone back. `stop` takes only status 255 together with the whole line `No running instances for "<path>"` as "gone", and ends a `qs kill` that ignores SIGTERM after half a second more. The worker's first version asked for that line to be the last one; real `qs` adds a list of ended instances after it, which five failing live runs showed.
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.
