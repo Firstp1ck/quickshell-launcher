@@ -256,6 +256,7 @@ class Helper:
         with self.lock:
             if self.session:
                 self.session.cancel()
+            self.search.clear_session()
             session = self.session = Session(request["session"], self.stopping)
             self.search.repos_loading = False
             self.search.repo_error = ""
@@ -307,6 +308,7 @@ class Helper:
             if self.session and self.session.number == request["session"]:
                 self.session.cancel()
                 self.session = None
+            self.search.clear_session()
 
     # Queries and activations
 

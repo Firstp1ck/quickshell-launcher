@@ -679,6 +679,42 @@ class ClipboardTests(EngineTestCase):
         tracker.commit()
         self.assertEqual([row.title for row in self.rows("clipboard")], ["two", "one"])
 
+    def test_cached_clipboard_sees_insert_update_delete_and_replace_within_one_engine(self):
+        for wal in (False, True):
+            with self.subTest(wal=wal):
+                path = self.home / ".clipboard.sqlite"
+                for suffix in ("", "-wal", "-shm"):
+                    Path(f"{path}{suffix}").unlink(missing_ok=True)
+                self.database("first", "meeting at ten", wal=wal)
+                search = SearchEngine()
+                self.assertEqual([row.title for row in self.rows("clipboard", "", search)], ["meeting at ten", "first"])
+                self.assertEqual([row.title for row in self.rows("clipboard", "meeting", search)], ["meeting at ten"])
+                tracker = sqlite3.connect(path)
+                self.addCleanup(tracker.close)
+                # Same-length in-place update
+                tracker.execute("UPDATE c SET contents = 'meeting at two' WHERE id = 2")
+                tracker.commit()
+                self.assertEqual([row.title for row in self.rows("clipboard", "two", search)], ["meeting at two"])
+                self.assertEqual([row.title for row in self.rows("clipboard", "ten", search)], ["No matching clipboard entries"])
+                # Insert
+                tracker.execute("INSERT INTO c (contents) VALUES ('third note')")
+                tracker.commit()
+                self.assertEqual([row.title for row in self.rows("clipboard", "", search)][0], "third note")
+                # Delete
+                tracker.execute("DELETE FROM c WHERE id = 3")
+                tracker.commit()
+                self.assertEqual([row.title for row in self.rows("clipboard", "", search)], ["meeting at two", "first"])
+                tracker.close()
+                # File replacement
+                path.unlink()
+                for suffix in ("-wal", "-shm"):
+                    Path(f"{path}{suffix}").unlink(missing_ok=True)
+                self.database("fresh", wal=wal)
+                self.assertEqual([row.title for row in self.rows("clipboard", "", search)], ["fresh"])
+                # Deletion
+                path.unlink()
+                self.assertEqual(self.rows("clipboard", "", search)[0].title, "Clipboard history unavailable")
+
 
 class RepositoryTests(EngineTestCase):
     def store(self, *paths):

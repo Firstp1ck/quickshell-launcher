@@ -1518,6 +1518,22 @@ class PrivacyTests(QuietTestCase):
         self.assertEqual(json.loads(result.stdout.splitlines()[-1])["effect"], "close")
         self.assertEqual([intent["sha256"] for intent in self.intents()], [hashlib.sha256(text.encode()).hexdigest()])
 
+    def test_clipboard_cache_is_invalidated_within_one_opening_and_cleared_on_close(self):
+        path = clipboard_database(self.home / ".clipboard.sqlite", ["alpha note", "meeting at ten"], wal=True)
+        helper = self.start()
+        helper.open()
+        self.assertEqual(titles(helper.query("clipboard", "meeting")), ["meeting at ten"])
+        tracker = sqlite3.connect(path)
+        try:
+            tracker.execute("UPDATE c SET contents = 'meeting at two' WHERE id = 2")
+            tracker.execute("INSERT INTO c (contents) VALUES ('added entry')")
+            tracker.commit()
+        finally:
+            tracker.close()
+        self.assertEqual(titles(helper.query("clipboard", "two")), ["meeting at two"])
+        self.assertEqual(titles(helper.query("clipboard", "")), ["added entry", "meeting at two", "alpha note"])
+        helper.close()
+
 
 class TraceTests(QuietTestCase):
     def test_one_line_per_message_without_any_text(self):

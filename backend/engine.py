@@ -513,7 +513,7 @@ def index_needs_refresh():
     return not 0 <= age <= 300
 
 
-def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None, accept_nth=None):
+def fuzzy_matches(query, *, path=None, values=None, payload=None, limit=20, cancelled=None, accept_nth=None):
     """Use fzf's actual ranking; stop obsolete searches and bound output/memory."""
     if not shutil.which("fzf"):
         raise ValueError("Fuzzy suggestions require fzf")
@@ -540,8 +540,9 @@ def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None, ac
         deadline = time.monotonic() + 3
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
-            if values is not None:
+            if payload is None and values is not None:
                 payload = b"\0".join(os.fsencode(value) for value in values) + b"\0"
+            if payload is not None:
                 output_limit = max(output_limit, len(payload))
                 unsent = memoryview(payload)
                 # A blocking write to a full pipe would ignore the cancellation and the deadline.
@@ -773,19 +774,70 @@ def clipboard_connection():
     return sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.5)
 
 
-def clipboard_suggestions(query, cancelled=None):
+_NON_SPACE = re.compile(r"\S+")
+
+
+def _normalize_clipboard_text(text):
+    if (text.isascii() and "  " not in text and "\n" not in text and "\t" not in text
+            and "\r" not in text and "\v" not in text and "\f" not in text
+            and "\x1c" not in text and "\x1d" not in text and "\x1e" not in text and "\x1f" not in text
+            and not text.startswith(" ") and not text.endswith(" ")):
+        return text.replace("\0", " ") if "\0" in text else text
+    return " ".join(text.split()).replace("\0", " ")
+
+
+def _clipboard_preview(text, limit=180):
+    if len(text) <= 512:
+        return _normalize_clipboard_text(text)[:limit]
+    parts, length = [], 0
+    for match in _NON_SPACE.finditer(text):
+        word = match.group(0)
+        if parts:
+            length += 1
+        parts.append(word)
+        length += len(word)
+        if length >= limit:
+            break
+    return " ".join(parts).replace("\0", " ")[:limit]
+
+
+def _file_part_signature(path, offset, length):
+    try:
+        with open(path, "rb") as stream:
+            status = os.fstat(stream.fileno())
+            if offset:
+                stream.seek(offset)
+            header = stream.read(length)
+        return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_size, header
+    except OSError:
+        return None
+
+
+def clipboard_signature():
+    """Return a signature that changes on every committed write to the clipboard SQLite database."""
+    database = resolve_paths().clipboard_db
+    if not database.is_file():
+        return None
+    resolved = str(database.resolve())
+    # SQLite increments the DB header change counter (bytes 24..40) on rollback-journal commits
+    # and checkpoints, and updates -wal/-shm headers (salt, mxFrame) on every WAL commit.
+    return (resolved,
+            _file_part_signature(resolved, 24, 16),
+            _file_part_signature(resolved + "-wal", 0, 32),
+            _file_part_signature(resolved + "-shm", 0, 96))
+
+
+def _load_clipboard_entries():
     database = None
     try:
         with clipboard_connection() as database:
             # The existing text tracker can also insert non-UTF-8 image data.
             # Read bytes so one such record cannot hide the entire history.
             entries = database.execute("SELECT MAX(id), CAST(contents AS BLOB) FROM c GROUP BY contents ORDER BY MAX(id) DESC").fetchall()
-    except (ValueError, sqlite3.Error) as error:
-        return [Suggestion("message", "Clipboard history unavailable", str(error))]
     finally:
         if database is not None:
             database.close()
-    rows, search_texts = [], []
+    rows, texts = [], []
     for identifier, contents in entries:
         if not contents:
             continue
@@ -793,10 +845,32 @@ def clipboard_suggestions(query, cancelled=None):
             text = contents.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        preview = " ".join(text.split()).replace("\0", " ")
-        rows.append(Suggestion("clipboard", preview[:180] or "Whitespace", value=f"{identifier} {clipboard_digest(contents)}"))
-        search_texts.append(preview.replace("\0", " "))
-    return filter_suggestions(rows, query, cancelled, search_texts) or [Suggestion("message", "No matching clipboard entries")]
+        preview = _clipboard_preview(text)
+        rows.append(Suggestion("clipboard", preview or "Whitespace", value=f"{identifier} {clipboard_digest(contents)}"))
+        texts.append(text)
+    return rows, texts
+
+
+def _clipboard_payload(texts):
+    if not texts:
+        return b""
+    return b"\0".join(os.fsencode(f"{_normalize_clipboard_text(text)}\t{index}")
+                      for index, text in enumerate(texts)) + b"\0"
+
+
+def clipboard_suggestions(query, cancelled=None):
+    try:
+        rows, texts = _load_clipboard_entries()
+    except (ValueError, sqlite3.Error) as error:
+        return [Suggestion("message", "Clipboard history unavailable", str(error))]
+    if not query.strip():
+        return rows or [Suggestion("message", "No matching clipboard entries")]
+    if not rows:
+        return [Suggestion("message", "No matching clipboard entries")]
+    payload = _clipboard_payload(texts)
+    matched = [rows[int(line)] for line in
+               fuzzy_matches(query, payload=payload, limit=len(rows), cancelled=cancelled, accept_nth="-1")]
+    return matched or [Suggestion("message", "No matching clipboard entries")]
 
 
 def clipboard_text(value):
@@ -1067,6 +1141,46 @@ class SearchEngine:
         # Set once an activation found a listed path gone. The index is behind the disk then, and stays so
         # for up to five minutes and the time of a build.
         self.check_paths = False
+        self._clipboard_lock = threading.Lock()
+        self._clipboard_cache = None
+
+    def clear_session(self):
+        """Drop session-scoped caches, including any clipboard previews and search texts."""
+        with self._clipboard_lock:
+            self._clipboard_cache = None
+
+    def _clipboard_suggestions(self, query, cancelled):
+        signature = clipboard_signature()
+        if signature is None:
+            self.clear_session()
+            return [Suggestion("message", "Clipboard history unavailable",
+                               "Clipboard history is empty; copy some text first")]
+        with self._clipboard_lock:
+            cached = self._clipboard_cache if self._clipboard_cache and self._clipboard_cache[0] == signature else None
+        if cached is not None:
+            _, rows, texts, payload = cached
+        else:
+            try:
+                rows, texts = _load_clipboard_entries()
+            except (ValueError, sqlite3.Error) as error:
+                return [Suggestion("message", "Clipboard history unavailable", str(error))]
+            payload = None
+            with self._clipboard_lock:
+                if not cancelled.is_set():
+                    self._clipboard_cache = (signature, rows, texts, None)
+        if not query.strip():
+            return list(rows) or [Suggestion("message", "No matching clipboard entries")]
+        if not rows:
+            return [Suggestion("message", "No matching clipboard entries")]
+        if payload is None:
+            payload = _clipboard_payload(texts)
+            with self._clipboard_lock:
+                if not cancelled.is_set() and self._clipboard_cache and self._clipboard_cache[0] == signature:
+                    # Drop decoded texts once the fzf payload is built so only one copy lives during the session.
+                    self._clipboard_cache = (signature, rows, None, payload)
+        matched = [rows[int(line)] for line in
+                   fuzzy_matches(query, payload=payload, limit=len(rows), cancelled=cancelled, accept_nth="-1")]
+        return matched or [Suggestion("message", "No matching clipboard entries")]
 
     def set_applications(self, applications):
         # Tuple entries: desktop id, display name, description, icon. Gio stays in backend.apps.
@@ -1083,7 +1197,7 @@ class SearchEngine:
             return []
         text = query.strip()
         if mode == "clipboard":
-            return clipboard_suggestions(text, cancelled)
+            return self._clipboard_suggestions(text, cancelled)
         if mode == "repos":
             rows = repository_suggestions(self.repositories, text, cancelled)
             if self.repos_loading:
