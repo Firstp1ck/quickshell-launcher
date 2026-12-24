@@ -79,7 +79,8 @@ class LiveActions:
     """Runs the real commands."""
 
     def __init__(self):
-        self.copy_lock = threading.Lock()  # Guards the two below; never held while a copy is waited for.
+        # Guards the two below; never held while a copy starts or is waited for, or the exit would wait too.
+        self.copy_lock = threading.Lock()
         self.copy = None  # The wl-copy that has not returned yet.
         self.copies_ended = False
 
@@ -87,10 +88,18 @@ class LiveActions:
         with self.copy_lock:
             if self.copies_ended:
                 raise ValueError("The launcher is ending")
-            # wl-copy leaves a process behind that serves the clipboard, so it must not hold a pipe.
-            process = self.copy = subprocess.Popen(["wl-copy", "--type", "text/plain"], stdin=subprocess.PIPE,
-                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                                   start_new_session=True)
+        # wl-copy leaves a process behind that serves the clipboard, so it must not hold a pipe.
+        process = subprocess.Popen(["wl-copy", "--type", "text/plain"], stdin=subprocess.PIPE,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        with self.copy_lock:
+            late = self.copies_ended
+            if not late:
+                self.copy = process
+        if late:
+            # Not politely: the helper can exit any moment, and closing the pipe first would copy an empty text.
+            process.kill()
+            stop_process(process)
+            raise ValueError("The launcher is ending")
         try:
             process.communicate(text.encode(), timeout=COPY_LIMIT)
         finally:
@@ -103,6 +112,7 @@ class LiveActions:
     def end_copy(self, limit):
         """End a wl-copy that has not returned, within twice the limit, and start no other one.
 
+        One that is just being started is ended by copy_text as soon as it exists.
         The process that a finished wl-copy left behind to serve the clipboard is not touched.
         """
         with self.copy_lock:
