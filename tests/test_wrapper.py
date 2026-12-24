@@ -306,8 +306,10 @@ class WrapperTest(unittest.TestCase):
                 self.assertEqual((status, output), (1, ""))
                 self.assertIn(odd.split(" ", 1)[1], errors)
                 self.assertEqual(self.instance(), "closed")
-        (self.fake / "odd").write_text(f"255   WARN: The locale is not UTF-8.\n{none}")
-        self.assertEqual(self.run_launcher("stop"), (0, "", ""))
+        for more in (f"  WARN: The locale is not UTF-8.\n{none}", f"{none}\nDead instances:\n - y227bjqt\n - 4m97bjqt\n"):
+            with self.subTest(more):
+                (self.fake / "odd").write_text(f"255 {more}")
+                self.assertEqual(self.run_launcher("stop"), (0, "", ""))
 
     def test_stop_understands_a_quoted_path(self):
         checkout = self.root / 'a "quoted" \\ checkout'

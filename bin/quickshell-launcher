@@ -137,8 +137,8 @@ stop() {
         status=0
         # The exponent keeps the fraction free of the decimal sign of the locale.
         output=$(timeout -k "$KILL_GRACE" "${left}e-6" qs kill -p "$config" 2>&1 </dev/null 9>&-) || status=$?
-        # Warnings of qs can stand before it.
-        if ((status == 255)) && [[ $output == *"$none" ]]; then return 0; fi
+        # Warnings of qs can stand before that line, and a list of the instances that have ended after it.
+        if ((status == 255)) && [[ $'\n'$output$'\n' == *$'\n'"$none"$'\n'* ]]; then return 0; fi
         ((status != 127)) || fail "qs was not found"
         [[ -z $output ]] || answer=$output
         sleep 0.05
