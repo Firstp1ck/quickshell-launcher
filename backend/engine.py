@@ -216,7 +216,33 @@ def run_process(args, *, timeout, cancelled=None, **options):
         stop_process(process)
 
 
-def qalc(expression, cancelled=None):
+_QALC_SENTINEL_IN = "712345678901 + 1"
+_QALC_SENTINEL_OUT = "712345678901 + 1 = 712345678902"
+
+
+def _qalc_args(*, nounits=False):
+    args = ["qalc", "--defaults", "--nocurrencies", "--nodatasets",
+            "--color=never", "--time", "1500"]
+    if nounits:
+        args.append("--nounits")
+    for setting in ("precision 12", "approximation approximate",
+                    "update exchange rates 0", "save config no",
+                    "save definitions no"):
+        args += ["--set", setting]
+    return args
+
+
+def _parse_qalc_lines(lines, byte_length):
+    if (not lines or byte_length > 4096
+            or any(re.match(r"(?:warning|error):", line, re.IGNORECASE) for line in lines)):
+        raise ValueError("Could not calculate this expression; check the syntax and units")
+    parts = re.split(r"\s[=≈]\s", lines[-1])
+    if len(parts) < 2:
+        raise ValueError("No calculation result returned")
+    return parts[-1]
+
+
+def qalc(expression, cancelled=None, *, nounits=False):
     if not shutil.which("qalc"):
         raise ValueError("Math and unit conversions require qalc (Qalculate)")
     # Isolate settings/history and user definitions from the desktop calculator.
@@ -224,25 +250,60 @@ def qalc(expression, cancelled=None):
         env = {**os.environ, "LC_ALL": "C.UTF-8", "HOME": config,
                "XDG_CONFIG_HOME": config, "XDG_DATA_HOME": config,
                "XDG_CACHE_HOME": config}
-        args = ["qalc", "--defaults", "--nocurrencies", "--nodatasets",
-                "--color=never", "--time", "1500"]
-        for setting in ("precision 12", "approximation approximate",
-                        "update exchange rates 0", "save config no",
-                        "save definitions no"):
-            args += ["--set", setting]
-        response = run_process([*args, "--", expression], timeout=3, cancelled=cancelled, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        response = run_process([*_qalc_args(nounits=nounits), "--", expression], timeout=3, cancelled=cancelled,
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     if response is None:
         raise ValueError("Calculation cancelled")
     lines = response.stdout.strip().splitlines()
-    if (response.returncode or response.stderr.strip() or not lines
-            or len(response.stdout) > 4096
-            or any(re.match(r"(?:warning|error):", line, re.IGNORECASE) for line in lines)):
+    if response.returncode or response.stderr.strip():
         raise ValueError("Could not calculate this expression; check the syntax and units")
-    parts = re.split(r"\s[=≈]\s", lines[-1])
-    if len(parts) < 2:
-        raise ValueError("No calculation result returned")
-    return parts[-1]
+    return _parse_qalc_lines(lines, len(response.stdout))
+
+
+def qalc_batch(expressions, cancelled=None):
+    """Evaluate several expressions in one qalc process; return per-expression (value, error) pairs."""
+    if not expressions:
+        return []
+    if cancelled is not None and cancelled.is_set():
+        raise ValueError("Calculation cancelled")
+    if len(expressions) == 1:
+        try:
+            return [(qalc(expressions[0], cancelled), None)]
+        except ValueError as error:
+            return [(None, error)]
+    if not shutil.which("qalc"):
+        raise ValueError("Math and unit conversions require qalc (Qalculate)")
+    with tempfile.TemporaryDirectory(prefix="wofi-qalc-") as config:
+        batch = Path(config) / "batch.qalc"
+        batch.write_text("".join(f"{expression}\n{_QALC_SENTINEL_IN}\n" for expression in expressions), encoding="utf-8")
+        env = {**os.environ, "LC_ALL": "C.UTF-8", "HOME": config,
+               "XDG_CONFIG_HOME": config, "XDG_DATA_HOME": config,
+               "XDG_CACHE_HOME": config}
+        response = run_process([*_qalc_args(), "-f", str(batch)], timeout=3, cancelled=cancelled,
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    if response is None:
+        raise ValueError("Calculation cancelled")
+    if response.stderr.strip():
+        error = ValueError("Could not calculate this expression; check the syntax and units")
+        return [(None, error) for _ in expressions]
+    blocks, current, current_size = [], [], 0
+    for line in response.stdout.splitlines():
+        if line == _QALC_SENTINEL_OUT:
+            blocks.append((current, current_size))
+            current, current_size = [], 0
+        elif line.strip():
+            current.append(line)
+            current_size += len(line) + 1
+    if len(blocks) != len(expressions):
+        error = ValueError("Could not calculate this expression; check the syntax and units")
+        return [(None, error) for _ in expressions]
+    results = []
+    for lines, size in blocks:
+        try:
+            results.append((_parse_qalc_lines(lines, size), None))
+        except ValueError as error:
+            results.append((None, error))
+    return results
 
 
 def arithmetic(expression, cancelled=None):
@@ -271,7 +332,8 @@ def arithmetic(expression, cancelled=None):
         if isinstance(node, ast.Call) and (not isinstance(node.func, ast.Name)
                                           or node.func.id not in FUNCTIONS or node.keywords):
             raise ValueError("Unsupported math function")
-    return qalc(re.sub(r"\btau\b", "(2*pi)", expression), cancelled)
+    # AST validation admits only arithmetic and named math functions, never units.
+    return qalc(re.sub(r"\btau\b", "(2*pi)", expression), cancelled, nounits=True)
 
 
 def validate_rates(data):
@@ -410,10 +472,14 @@ def calculation(query, *, explicit=False, rates=None, cache_status="", cancelled
             aliases = {"degc": "°C", "degf": "°F", "celsius": "°C", "fahrenheit": "°F"}
             source = aliases.get(source.lower(), source)
             target = aliases.get(target.lower(), target)
-            ratio = qalc(f"(1 {source}) / (1 {target})", cancelled)
+            (ratio, ratio_error), (result, result_error) = qalc_batch(
+                [f"(1 {source}) / (1 {target})", f"{amount} {source} to -{target}"], cancelled)
+            if ratio_error is not None:
+                raise ratio_error
             if not re.fullmatch(NUMBER, ratio):
                 raise ValueError("Unknown or incompatible conversion units")
-            result = qalc(f"{amount} {source} to -{target}", cancelled)
+            if result_error is not None:
+                raise result_error
             detail = f"{query} | Unit conversion"
         return result, detail
     math_like = (re.fullmatch(r"[\d\s.eEπ+*/^%(),-]+", expression)
@@ -1062,22 +1128,38 @@ def category_suggestions(category, query, rates, status, cancelled):
                                       for code, name in targets], target_query, cancelled)
         selected = {row.value for row in choices}
         targets = [(code, name) for code, name in targets if code in selected]
+    if category != "currency":
+        if cancelled.is_set() or not targets:
+            return []
+        # Use unambiguous names: degF, qt and pt otherwise collide
+        # with degrees × farads, quecto-tonnes and typographic points.
+        source_symbol = CONVERSION_SYMBOLS.get(source, source)
+        expressions = [f"{amount} {source_symbol} to -{CONVERSION_SYMBOLS.get(target, target)}"
+                       for target, _ in targets]
+        try:
+            outcomes = qalc_batch(expressions, cancelled)
+        except (ValueError, subprocess.SubprocessError) as error:
+            if cancelled.is_set():
+                return []
+            return [Suggestion("message", f"Cannot convert to {target}", str(error)) for target, _ in targets]
+        rows = []
+        for (target, name), (value, error) in zip(targets, outcomes):
+            if error is not None:
+                rows.append(Suggestion("message", f"Cannot convert to {target}", str(error)))
+            else:
+                completion = f"{amount} {source} to {target}"
+                rows.append(Suggestion("copy", f"{target} — {name}: {value}", f"{completion} | {name}", value, completion))
+        return rows
     rows = []
     for target, name in targets:
         if cancelled.is_set():
             break
         completion = f"{amount} {source} to {target}"
-        if category == "currency" and source != target and (not rates or source not in rates["rates"] or target not in rates["rates"]):
+        if source != target and (not rates or source not in rates["rates"] or target not in rates["rates"]):
             rows.append(Suggestion("refresh", completion, f"{name} · Enter or Tab fetches currency rates", completion=completion))
             continue
         try:
-            if category == "currency":
-                value, detail = currency_conversion(amount, source, target, data=rates, cache_status=status)
-            else:
-                # Use unambiguous names: degF, qt and pt otherwise collide
-                # with degrees × farads, quecto-tonnes and typographic points.
-                value = qalc(f"{amount} {CONVERSION_SYMBOLS.get(source, source)} to -{CONVERSION_SYMBOLS.get(target, target)}", cancelled)
-                detail = f"{completion} | {name}"
+            value, detail = currency_conversion(amount, source, target, data=rates, cache_status=status)
             rows.append(Suggestion("copy", f"{target} — {name}: {value}", detail, value, completion))
         except (ValueError, InvalidOperation, subprocess.SubprocessError) as error:
             rows.append(Suggestion("message", f"Cannot convert to {target}", str(error)))

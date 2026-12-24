@@ -390,6 +390,13 @@ class CalculatorTests(EngineTestCase):
         row = self.only("calculator", "sin(pi/2)")
         self.assertEqual((row.kind, row.value), ("copy", "1.00000000000"))
 
+    def test_all_math_functions_work_without_units(self):
+        for expression, expected in (("cbrt(27)", "3"), ("abs(-7)", "7"), ("cos(pi)", "−1.00000000000"),
+                                     ("ln(e)", "1"), ("log10(1000)", "3"), ("floor(3.7)", "3"),
+                                     ("ceil(3.2)", "4"), ("round(3.5)", "4"), ("factorial(5)", "120")):
+            with self.subTest(expression=expression):
+                self.assertEqual(self.only("calculator", expression).value, expected)
+
     def test_incomplete_invalid_and_rejected_input_only_gives_a_message(self):
         for expression in ("6*", "sqrt(", "sqrt()", "hello", "().__class__", "pi.real", "sqrt(x=4)", "open(1)",
                            "[1]", "'a'", "1 if 1 else 2", "1<2", "1;2", "1e100", "-1e100", "9" * 101,
@@ -1011,6 +1018,18 @@ class ChildProcessTests(EngineTestCase):
         self.fake_programs("qalc", script=STUBBORN_PROGRAM)
         with self.cancelled_once_running() as cancelled, self.assertRaisesRegex(ValueError, "cancelled"):
             engine.arithmetic("6*10", cancelled)
+
+    def test_cancelled_batch_conversion(self):
+        self.fake_programs("qalc", script=STUBBORN_PROGRAM)
+        with self.cancelled_once_running() as cancelled:
+            self.assertEqual(SearchEngine().suggestions("10 kg", cancelled, "convert:weight"), [])
+
+    def test_qalc_batch_isolates_failing_expressions(self):
+        outcomes = engine.qalc_batch(["10 kg to -g", "1/0", "10 °C to -°F"])
+        self.assertEqual(outcomes[0], ("10000 g", None))
+        self.assertIsNone(outcomes[1][0])
+        self.assertIsInstance(outcomes[1][1], ValueError)
+        self.assertEqual(outcomes[2], ("50 °F", None))
 
     def test_cancelled_index_build_keeps_the_old_index(self):
         self.fake_programs("fd", script=STUBBORN_PROGRAM)
