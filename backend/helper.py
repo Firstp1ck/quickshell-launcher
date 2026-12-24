@@ -360,12 +360,13 @@ class Helper:
     def rates_refreshed(self, result, error):
         announced, self.rates_announced = self.rates_announced, False
         before = self.search.rates
+        # The job's own rates may be older than the file: another process can have written it, and
+        # an opening can have read it, since the job did. A download is in the file as well.
+        self.reload_rates()
         if error:
             self.search.rate_status = "offline cache" if self.search.rates else ""
         else:
-            self.search.rates, self.search.rate_status = result
-        # Another process may have written newer rates than this job saw.
-        self.reload_rates()
+            self.search.rate_status = result[1]
         if error:
             status = str(error), "error"
         elif self.search.rate_status == "offline cache":

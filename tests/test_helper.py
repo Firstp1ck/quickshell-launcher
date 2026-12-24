@@ -60,6 +60,20 @@ def index_of(rows, **fields):
                 if all(row.get(name) == value for name, value in fields.items()))
 
 
+FRESH_OPENING = """
+import os, time
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace
+trace = Trace()
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+helper.start()
+helper.open({"op": "open", "session": 1})
+rates = helper.workers["rates"]
+rates.finish(time.monotonic() + 10)
+os._exit(rates.thread.is_alive())
+"""
+
+
 class QuietTestCase(HelperTestCase):
     """Fresh caches, so that opening finds nothing to refresh and only asked events arrive."""
 
@@ -417,6 +431,22 @@ class ActivationTests(QuietTestCase):
 
 
 class RateTests(QuietTestCase):
+    def hold_downloads(self):
+        """Make every download wait like for a server that does not answer; see held_download()."""
+        self.source = self.root / "rates.fifo"
+        os.mkfifo(self.source)
+        del os.environ["LAUNCHER_OFFLINE"]
+        os.environ["LAUNCHER_RATE_URLS"] = self.source.as_uri()
+
+    def held_download(self):
+        """Wait until a download has begun; closing the returned descriptor makes it fail."""
+        def begun():
+            try:
+                return os.open(self.source, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return None  # Nobody reads yet.
+        return wait_until(begun, message="no download began")
+
     def test_fetch_row_downloads_and_the_repeated_query_converts(self):
         self.store_rates({"EUR", "CHF"})
         del os.environ["LAUNCHER_OFFLINE"]
@@ -468,23 +498,21 @@ class RateTests(QuietTestCase):
         helper.wait(event="changed", modes=RATE_MODES)
 
     def test_opening_with_fresh_rates_reports_nothing(self):
-        helper = self.start()
-        helper.open()
-        helper.query("convert:currency", "1 CHF to EUR")
-        self.assertEqual({event["event"] for event in helper.events}, {"ready", "rows"})
+        # Nothing outside the process shows that a silent job has ended, so its worker is joined.
+        result = subprocess.run([sys.executable, "-B", "-c", FRESH_OPENING], cwd=PROJECT, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual([json.loads(line)["event"] for line in result.stdout.splitlines()], ["ready", "rows"])
 
     def test_typing_opening_and_ending_do_not_wait_for_a_download(self):
         def store(chf):
             # Without most currencies, so that opening starts a download.
             self.store_rates(rates={"EUR": "1", "CHF": chf})
         store("0.95")
-        # Opening a FIFO that nobody writes to blocks like a server that does not answer.
-        source = self.root / "rates.fifo"
-        os.mkfifo(source)
-        del os.environ["LAUNCHER_OFFLINE"]
-        os.environ["LAUNCHER_RATE_URLS"] = source.as_uri()
+        self.hold_downloads()
         helper = self.start()
         helper.open()
+        download = self.held_download()
         begin = time.monotonic()
         self.assertEqual(titles(helper.query("calculator", "6*10")), ["= 60"])
         self.assertLess(time.monotonic() - begin, 1)
@@ -494,6 +522,12 @@ class RateTests(QuietTestCase):
         helper.open()
         self.assertEqual(helper.query("conversions", "10 CHF to EUR")[0]["title"], "EUR — Euro: 20.00 EUR")
         self.assertEqual({event["event"] for event in helper.events}, {"ready", "rows"})
+        # The job of the first opening ends with the rates it read before the file changed.
+        os.close(download)
+        helper.wait(event="status", **OFFLINE)
+        self.assertEqual(helper.query("conversions", "10 CHF to EUR")[0]["title"], "EUR — Euro: 20.00 EUR")
+        helper.open()
+        self.addCleanup(os.close, self.held_download())
         helper.process.terminate()
         status, seconds = helper.finish()
         self.assertEqual(status, 0)
@@ -502,11 +536,13 @@ class RateTests(QuietTestCase):
     def test_nothing_is_written_into_the_status_of_a_closed_session(self):
         self.store_rates(fetched_at=0)
         self.hold("index")
+        self.hold_downloads()
         (self.cache / "files.index").unlink()
         helper = self.start()
-        # Closed in the same write, before any job can end; the index build proves a late end.
-        helper.write(b'{"op": "open", "session": 1}\n{"op": "close", "session": 1}\n')
-        self.wait_held("fd", "index")
+        helper.open()
+        helper.close()
+        helper.fence()
+        os.close(self.held_download())
         helper.wait(event="changed", modes=RATE_MODES)
         self.release("index")
         helper.wait(event="changed", modes=["files"])
