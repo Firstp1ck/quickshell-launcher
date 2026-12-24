@@ -259,7 +259,7 @@ class OpenRepositoryTests(LauncherTestCase):
         self.repository.mkdir()
         self.system = self.root / "system"
         os.environ["XDG_DATA_DIRS"] = str(self.system)
-        self.use_live_actions("kitty", "nvim", "emacs", "writer")
+        self.use_live_actions("kitty", "nvim", "emacs", "emacsclient", "writer")
         desktop_entry(self.system, "nvim", extra="Exec=nvim %F\nTerminal=true\nMimeType=text/plain;\n")
         desktop_entry(self.system, "emacs", extra="Exec=emacs %F\nTerminal=false\n")
         desktop_entry(self.system, "writer", extra="Exec=writer --new %F\nMimeType=text/plain;\n")
@@ -290,6 +290,17 @@ class OpenRepositoryTests(LauncherTestCase):
     def test_a_graphical_editor_can_be_told_to_stay_in_the_terminal(self):
         os.environ["VISUAL"] = "emacs -nw"
         self.check("kitty", ["-e", "emacs", "-nw", "."], self.repository)
+
+    def test_emacsclient_can_be_told_to_stay_in_the_terminal(self):
+        desktop_entry(self.system, "emacsclient", extra="Exec=emacsclient -c %F\nTerminal=false\n")
+        os.environ["VISUAL"] = "emacsclient -t"
+        self.check("kitty", ["-e", "emacsclient", "-t", "."], self.repository)
+
+    def test_a_missing_terminal_is_named_for_a_default_editor_too(self):
+        del os.environ["EDITOR"]
+        self.prefer("nvim")
+        os.environ["TERMINAL"] = "gone --fast"
+        self.assertIn("ValueError: gone, the terminal in TERMINAL, is missing or not executable", self.open().stderr)
 
     def test_without_a_variable_the_default_text_editor_opens_the_directory(self):
         os.environ.update(VISUAL="", EDITOR=" ")
@@ -327,6 +338,9 @@ class TerminalCommandTests(LauncherTestCase):
         os.environ["PATH"] = str(empty)
         with self.assertRaisesRegex(ValueError, "No terminal was found; set TERMINAL to yours"):
             terminal_command()
-        for name in ("konsole", "kitty", "xdg-terminal-exec"):
+        for name, option in (("mate-terminal", "-x"), ("gnome-terminal", "--"), ("konsole", "-e"), ("kitty", "-e"),
+                             ("x-terminal-emulator", "-e"), ("xdg-terminal-exec", "-e")):
             write_executable(empty / name)
-            self.assertEqual(terminal_command(), [name, "-e"])
+            self.assertEqual(terminal_command(), [name, option])
+        os.environ["TERMINAL"] = f"{empty}/gnome-terminal --wait"
+        self.assertEqual(terminal_command(), [f"{empty}/gnome-terminal", "--wait", "--"])

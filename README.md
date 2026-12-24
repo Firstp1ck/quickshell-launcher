@@ -53,7 +53,7 @@ To bind a key in Hyprland, next to the launcher you use now or in its place, fol
 The empty window lists up to seven menus above your applications, ordered with the most recently used menus first. Typing on the main screen searches only applications. Press Enter or click to activate a row, Tab to complete, and Escape to go back or close.
 
 > [!WARNING]
-> Shut down, restart and log out run on one press of Enter or one click without a confirmation prompt. The action starts as soon as the window is hidden, unless your own power script waits.
+> Shut down, restart and log out run on one press of Enter or one click without a confirmation prompt. The action starts 0.2 seconds after the window is hidden, unless your own power script waits.
 
 | Menu | What it does |
 | --- | --- |
@@ -96,7 +96,7 @@ The launcher keeps clipboard text in memory only while the window is open and ne
 - Wi-Fi control is not included.
 - Clicking outside the window does not close it.
 - The launcher stays in memory while closed until you run `stop`.
-- Folders open in your default file manager. Repositories open in the editor from `VISUAL` or `EDITOR`, in your terminal if the editor needs one. Without these variables they open in your default graphical text editor, and some of those cannot open a folder. See [Openers](TECHNICAL.md#openers-and-search-providers).
+- Folders open in your default file manager. Repositories open in the editor from `VISUAL` or `EDITOR`, in your terminal if the editor needs one. Without these variables they open in your default application for text files, and some of those cannot open a folder. See [Openers](TECHNICAL.md#openers-and-search-providers).
 - Quick actions wait up to two seconds for the window to hide; if it stays open, the launcher skips the action and notifies you. Reopening the launcher right after choosing a screenshot or color picker leaves it on screen.
 - Non-UTF-8 file names show `?` in place of invalid bytes. Pressing Enter on the row still opens the file.
 

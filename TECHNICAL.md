@@ -95,7 +95,7 @@ Opening the Repositories menu shows cached results right away while a fresh scan
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `TERMINAL` | First installed terminal | Terminal command for `Terminal=true` desktop entries and for editors that run in a terminal. Split using shell quoting rules and called with `-e` before the command. A whitespace-only value causes an error |
+| `TERMINAL` | First installed terminal | Terminal command for `Terminal=true` desktop entries and for editors that run in a terminal. Split using shell quoting rules and followed by `-e` and the command. A whitespace-only value or a missing program causes an error |
 | `VISUAL`, `EDITOR` | Default application for text files | Editor command for repositories. `VISUAL` comes first. Split using shell quoting rules |
 | `LAUNCHER_REPO_ROOT` | `/` | Starting directory for repository discovery |
 | `REPOS_WOFI_MAX_DEPTH` | `6` | Maximum directory depth for repository discovery, minimum `1` |
@@ -149,10 +149,10 @@ The launcher skips rows that are not valid UTF-8, such as binary image data, and
 ### Openers and search providers
 
 - Files and directories open with `xdg-open`, so in the default applications of your desktop. `xdg-mime default <name>.desktop inode/directory` changes the file manager.
-- Git repositories and worktrees open in the editor from `VISUAL`, or from `EDITOR` if `VISUAL` is unset. An editor with its own window gets the path of the repository. Any other editor runs in your terminal, inside the repository, as `<editor> .`. The launcher treats an editor as graphical when an installed desktop entry starts the same program without `Terminal=true`. With `-nw` or `--no-window-system` in the variable it always uses the terminal.
+- Git repositories and worktrees open in the editor from `VISUAL`, or from `EDITOR` if `VISUAL` is unset. An editor with its own window gets the path of the repository. Any other editor runs in your terminal, inside the repository, as `<editor> .`. The launcher treats an editor as graphical when an installed desktop entry starts the same program without `Terminal=true`. With `-nw` or `--no-window-system` in the variable it always uses the terminal, and for `emacsclient` also with `-t` or `--tty`.
 - Without both variables, repositories open in your default application for text files. Some graphical editors cannot open a folder. Set `VISUAL` to another editor then.
 - Web searches open `https://duckduckgo.com/?q=<query>` with `xdg-open`.
-- Terminal applications run through `$TERMINAL` with `-e`. Without `TERMINAL` the launcher takes the first of these that is installed: `xdg-terminal-exec`, `kitty`, `foot`, `alacritty`, `ghostty`, `wezterm`, `konsole`, `xterm`.
+- Terminal applications run through `$TERMINAL` with `-e`. `gnome-terminal`, `ptyxis` and `kgx` get `--` instead, and `xfce4-terminal`, `mate-terminal` and `terminator` get `-x`. Without `TERMINAL` the launcher takes the first of these that is installed: `xdg-terminal-exec`, `x-terminal-emulator`, `kitty`, `foot`, `alacritty`, `ghostty`, `wezterm`, `konsole`, `gnome-terminal`, `ptyxis`, `kgx`, `xfce4-terminal`, `mate-terminal`, `terminator`, `xterm`.
 
 The launcher reads these variables from the environment it was started in. A value that is set only in `~/.bashrc` does not reach a launcher that Hyprland starts. Set it as an environment variable in your Hyprland configuration and log in again.
 
