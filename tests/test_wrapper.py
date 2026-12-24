@@ -4,12 +4,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from tests.support import PROJECT, write_executable
+from tests.support import PROJECT, wait_until, write_executable
+from tests.support.helper import is_running
 
 LAUNCHER = PROJECT / "bin/quickshell-launcher"
 CONFIG = str((PROJECT / "quickshell/launcher/shell.qml").resolve())
@@ -17,9 +19,10 @@ FLATPAK = ".local/share/flatpak/exports/share"
 SYSTEM_FLATPAK = "/var/lib/flatpak/exports/share"
 
 # The file `instance` says "open" or "closed" while an instance runs. With `loading`, one is there but has no
-# launcher target yet, which the real qs reports with status 0.
+# launcher target yet, which the real qs reports with status 0. With `slow`, the detached process is there, but it
+# registers its instance only later, and the caller waits for that as the real one does.
 FAKE_QS = f"""#!{sys.executable} -B
-import fcntl, json, os, pathlib, sys, time
+import fcntl, json, os, pathlib, signal, sys, time
 root, arguments = pathlib.Path(os.environ["FAKE_QS"]), sys.argv[1:]
 with open(root / "calls", "a") as log:
     log.write(json.dumps({{"arguments": arguments, "data_dirs": os.environ.get("XDG_DATA_DIRS"), "cwd": os.getcwd(),
@@ -48,6 +51,16 @@ else:
     time.sleep(0.3)  # Long enough for a second caller to miss the instance as well.
     if (root / "broken").exists():
         sys.exit(1)
+    if (root / "slow").exists():
+        if os.fork():
+            time.sleep(30)
+        os.setsid()
+        if (root / "stubborn").exists():
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        (root / "detached").write_text(str(os.getpid()))
+        time.sleep(7)
+        instance.write_text("closed")
+        time.sleep(30)
     if not (root / "mute").exists():
         instance.write_text("closed")
 """
@@ -165,6 +178,39 @@ class WrapperTest(unittest.TestCase):
                 self.assertEqual((status, output), (1, ""))
                 self.assertIn(message, errors)
                 (self.fake / problem).unlink()
+
+    def test_a_start_that_times_out_leaves_no_instance_behind(self):
+        # As another Quickshell application would be: the same program, in a session of its own.
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True,
+                                 env={**self.environment, "QUICKSHELL_LAUNCHER_START": "of another start"})
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        (self.fake / "slow").touch()
+        for problem in ("obedient", "stubborn"):
+            with self.subTest(problem):
+                (self.fake / problem).touch()
+                (self.fake / "detached").unlink(missing_ok=True)
+                failing = self.start("toggle")
+                self.addCleanup(self.end_detached)
+                detached = wait_until(self.detached, 5, "nothing was started")
+                output, errors = failing.communicate(timeout=20)
+                self.assertEqual((failing.returncode, output), (1, ""))
+                self.assertIn("did not start", errors)
+                self.assertNotIn("left processes", errors)
+                # The lock is free from here on, so whatever still runs could meet a second start.
+                self.assertFalse(is_running(detached))
+        (self.fake / "slow").unlink()
+        self.assertEqual(self.run_launcher("toggle"), (0, "", ""))
+        self.assertEqual((len(self.starts()), self.instance()), (3, "open"))
+        self.assertIsNone(other.poll())
+
+    def detached(self):
+        path = self.fake / "detached"
+        return int(path.read_text() or 0) if path.exists() else None
+
+    def end_detached(self):
+        if (pid := self.detached()) and is_running(pid):
+            os.kill(pid, signal.SIGKILL)
 
     def test_an_instance_that_hangs_gets_no_rival(self):
         self.instance("closed")

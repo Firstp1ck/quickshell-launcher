@@ -1,15 +1,17 @@
 """The real launcher under a real Hyprland, started only through bin/quickshell-launcher.
 
-The trace of the helper (LAUNCHER_TRACE) says which query was answered, the recorded intents say what an
-activation would have done, and Hyprland says what is on screen. Clicks are not covered: no virtual pointer
-tool is installed.
+The launcher itself says what it shows (`snapshot` in shell.qml), its timing points in the trace (LAUNCHER_TRACE)
+say what has been drawn, the recorded intents say what an activation would have done, and Hyprland says which
+windows there are. Clicks are not covered: no virtual pointer tool is installed.
 """
 
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import tempfile
 import time
 import unittest
@@ -31,6 +33,7 @@ OUTPUT = "WAYLAND-1"
 BACKGROUND = bytes.fromhex("405060")  # tests/nested/hyprland.lua
 FILE_ICON, THEME_ICON = bytes.fromhex("e08a1b"), bytes.fromhex("1be08a")
 CANARY = "canary5d1e secret from the clipboard"
+HINT = "Enter launches/opens submenu · Tab completes · Esc closes"
 MENUS = ("files", "web", "conversions", "calculator", "clipboard", "repos", "quick-actions")
 
 
@@ -48,6 +51,30 @@ class Picture:
 
     def colors(self):
         return {self.pixels[at:at + 3] for at in range(0, len(self.pixels), 3)}
+
+
+def file_contents(directory):
+    """Yield (path, bytes) of every file below a directory whose programs still replace and remove files."""
+    for parent, _, names in os.walk(directory):
+        for path in (Path(parent, name) for name in names):
+            try:
+                if stat.S_ISREG(path.lstat().st_mode):
+                    yield path, path.read_bytes()
+            except FileNotFoundError:
+                pass
+
+
+class FileContentsTest(unittest.TestCase):
+    def test_a_file_may_vanish(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("one", "two", "three"):
+                write_text(Path(directory, name), name)
+            found = file_contents(directory)
+            first, content = next(found)
+            self.assertEqual(content, first.name.encode())
+            gone = next(path for path in Path(directory).iterdir() if path != first)
+            gone.unlink()
+            self.assertEqual({path.name for path, _ in found}, {"one", "two", "three"} - {first.name, gone.name})
 
 
 @unittest.skipIf(MISSING, "missing tools: " + ", ".join(MISSING))
@@ -79,6 +106,8 @@ class LiveTestCase(unittest.TestCase):
             "LAUNCHER_OFFLINE": "1",
             "LAUNCHER_REPO_ROOT": str(self.home / "repos"),
         }
+        self.opening = 0  # The line of the trace where the newest opening begins.
+        self.mode, self.generation = "main", 0  # What settle() saw last.
         self.addCleanup(self.end_launcher)
 
     def clear_home(self):
@@ -136,21 +165,30 @@ class LiveTestCase(unittest.TestCase):
         except AssertionError as error:
             shot = self.evidence("failure-" + self.id().rsplit(".", 1)[1])
             raise AssertionError(f"{message}; last trace lines {self.trace()[-6:]}, intents {self.intents()}, "
+                                 f"window {self.snapshot()}, "
                                  f"screenshot {shot}, log:\n{self.log()}") from error
 
     def layers(self):
         return self.session.find_layers(NAMESPACE)
 
     def instances(self):
-        return self.pids("qs .*quickshell/launcher/shell.qml")
+        return self.pids(r"[^ ]*qs .*quickshell/launcher/shell\.qml")
 
     def helpers(self):
-        return self.pids("^[^ ]*python3 .*-m backend.helper$")
+        return self.pids(r"[^ ]*python3 .*-m backend\.helper$")
 
     def pids(self, pattern):
-        # Not the commands of these tests, such as "qs ipc …".
-        found = self.session.run(["pgrep", "-af", pattern]).stdout.splitlines()
-        return [int(line.split()[0]) for line in found if " ipc " not in line and " log " not in line]
+        lines = self.session.run(["ps", "-e", "-o", "pid=,ppid=,args="], check=True).stdout.splitlines()
+        found = {int(pid): int(parent) for pid, parent, command in (line.split(None, 2) for line in lines)
+                 # Not the commands of these tests, such as "qs ipc …".
+                 if re.match(pattern, command) and " ipc " not in command and " log " not in command}
+        # A child looks like its parent until it has become the program that the parent starts.
+        return [pid for pid, parent in found.items() if parent not in found]
+
+    def assert_one_instance(self):
+        """See that one instance and one helper run, and that there was never a second helper."""
+        self.wait(self.ready_helpers, "no helper is ready")
+        self.assertEqual((len(self.instances()), len(self.helpers()), self.ready_helpers()), (1, 1, 1))
 
     def evidence(self, name, output=None):
         """Keep a screenshot when a folder for them is given."""
@@ -179,45 +217,82 @@ class LiveTestCase(unittest.TestCase):
     def requests(self, *operations):
         return [line for line in self.trace() if line.get("op") in operations]
 
-    def question(self):
-        """Return (session, generation, mode) of the newest opening or query."""
-        newest = self.requests("open", "query")[-1]
-        return newest["session"], newest.get("gen", 0), newest.get("mode", "main")
+    def reached(self, point, session, generation=None):
+        """Tell whether the interface has sent this timing point since the launcher was opened."""
+        return any(line.get("side") == "qml" and (line["point"], line["session"]) == (point, session)
+                   and generation in (None, line["gen"]) for line in self.trace()[self.opening:])
 
-    def answer(self):
-        """Return the number of rows that answered the newest question, or None."""
-        session, generation, _ = self.question()
-        return next((line["rows"] for line in self.trace() if line.get("event") == "rows"
-                     and (line["session"], line["gen"]) == (session, generation)), None)
+    def ready_helpers(self):
+        """Count the helpers that have reported ready since the test began."""
+        return sum(line.get("event") == "ready" for line in self.trace())
 
-    def settle(self, mode, generation=0):
-        """Wait until the window shows the answer of this mode; return its number of rows."""
-        def answered():
-            _, newest, current = self.question()
-            return current == mode and newest >= generation and self.answer()
-        rows = self.wait(answered, f"no answer for {mode}, generation {generation}")
-        # The answer is in the pipe before these calls are in the socket, so the window has read it after them.
-        for _ in range(2):
-            self.state()
-        return rows
+    # What the window shows
+
+    def snapshot(self):
+        """Return what shell.qml says about itself, or None while no instance answers."""
+        answer = self.session.run(["qs", "ipc", "-p", CONFIG, "call", "launcher", "snapshot"]).stdout
+        try:
+            return json.loads(answer)
+        except ValueError:
+            return None
+
+    def settle(self, mode, text="", *, after=-1, rows=None):
+        """Wait until the answer to exactly this mode and text is on screen; return its number of rows.
+
+        `after` is a generation that must have passed, for a question that repeats an earlier one.
+        `rows` is a number to wait for, for an answer that a background job completes.
+        """
+        wanted = (mode, hashlib.md5(text.encode()).hexdigest())
+
+        def shown():
+            now = self.snapshot()
+            return (now and (now["mode"], now["text"]) == wanted and not now["waiting"] and now["gen"] > after
+                    and rows in (None, now["rows"]) and self.reached("painted", now["session"], now["gen"]) and now)
+        now = self.wait(shown, f"no answer on screen for {mode}, {text!r}, after generation {after}")
+        self.mode, self.generation = mode, now["gen"]
+        return now["rows"]
+
+    def wait_status(self, text):
+        self.wait(lambda: (now := self.snapshot()) and now["status"] == text, f"the status line does not say {text!r}")
+
+    def wait_focus(self):
+        # A key that is sent earlier goes nowhere.
+        self.wait(lambda: self.state() == "open" and self.snapshot()["focused"], "the window has no keyboard")
 
     # The user
 
     def open_launcher(self, *command):
-        openings = len(self.requests("open"))
+        before = self.snapshot()
+        self.opening = len(self.trace())
         self.launcher(*(command or ("toggle",)))
         self.wait(self.layers, "no window appeared")
-        self.wait(lambda: len(self.requests("open")) > openings, "the helper was not told")
-        return self.settle("main")
 
-    def type(self, text):
-        _, generation, mode = self.question()
+        def shown():
+            now = self.snapshot()
+            # Rows from the copy of the main menu get no `painted`, and a helper that starts only now misses `visible`.
+            return (now and now["session"] > (before["session"] if before else 0) and not now["waiting"]
+                    and (self.reached("visible", now["session"]) or self.reached("painted", now["session"], now["gen"]))
+                    and now)
+        now = self.wait(shown, "the main menu is not on screen")
+        self.wait_focus()
+        self.mode, self.generation = "main", now["gen"]
+        return now["rows"]
+
+    def type(self, text, whole=None):
+        """Type into the field; `whole` is what it holds afterwards, if that is more than `text`."""
         self.session.type_text(text)
-        return self.settle(mode, generation + len(text))
+        return self.settle(self.mode, whole or text)
+
+    def select(self, index, *keys):
+        """Press keys that move the selection and wait until it is on the row."""
+        self.session.press(*keys)
+        self.wait(lambda: self.snapshot()["selected"] == index, f"row {index} is not selected")
 
     def enter_menu(self, mode, key="Return"):
         """Open one of the main menus of a fresh home, where they have their first order."""
-        self.session.press(*["Down"] * MENUS.index(mode), key)
+        if index := MENUS.index(mode):
+            self.select(index, *["Down"] * index)
+        self.session.press(key)
         return self.settle(mode)
 
     def wait_closed(self):
@@ -250,7 +325,7 @@ class WindowTest(LiveTestCase):
         self.open_launcher("open")
         self.launcher("close")
         self.wait_closed()
-        self.assertEqual((len(self.instances()), len(self.helpers())), (1, 1))
+        self.assert_one_instance()
 
     def fire(self, count):
         commands = [self.session.run_background([LAUNCHER, "toggle"], environment=self.environment)
@@ -260,7 +335,7 @@ class WindowTest(LiveTestCase):
 
     def test_two_cold_toggles_start_one_instance(self):
         self.fire(2)
-        self.assertEqual((len(self.instances()), len(self.helpers())), (1, 1))
+        self.assert_one_instance()
         self.wait_closed()
 
     def test_ten_toggles_at_once_end_closed_and_leave_one_instance(self):
@@ -268,7 +343,7 @@ class WindowTest(LiveTestCase):
             with self.subTest(beginning):
                 self.fire(10)
                 self.wait_closed()
-                self.assertEqual((len(self.instances()), len(self.helpers())), (1, 1))
+                self.assert_one_instance()
         self.open_launcher()
         self.assertEqual(len(self.layers()), 1)
 
@@ -310,7 +385,8 @@ class WindowTest(LiveTestCase):
         self.type("Zzgam")
         self.launcher("open", OUTPUT)
         self.layer_on(OUTPUT)
-        self.type("ma")
+        self.wait_focus()
+        self.type("ma", "Zzgamma")
         self.assertEqual(len(self.requests("open")), 1)
         self.session.press("Return")
         self.assertEqual(self.wait_intents()[0]["id"], "gamma.desktop")
@@ -338,18 +414,27 @@ class WindowTest(LiveTestCase):
         self.wait(lambda: [(layer["w"], layer["h"]) for layer in self.layers()] == [(480, 360)], "wrong size")
         self.evidence("window-small-monitor", other)
 
+    def variables(self, pid):
+        return self.session.run(["cat", f"/proc/{pid}/environ"], check=True).stdout
+
     def test_the_instance_is_detached_and_stop_leaves_nothing(self):
         self.open_launcher()
         [instance], [helper] = self.instances(), self.helpers()
         groups = self.session.run(["ps", "-o", "sid=", "-p", f"{instance},{helper}"]).stdout.split()
         self.assertEqual(groups[0], str(instance))
+        # What the start command knows its instance by reaches no program that the user starts.
+        self.assertIn("QUICKSHELL_LAUNCHER_START=", self.variables(instance))
+        self.assertNotIn("QUICKSHELL_LAUNCHER_START=", self.variables(helper))
         self.launcher("stop")
         self.wait(lambda: not self.instances() and not self.helpers(), "something is left")
         self.assertEqual(self.layers(), [])
         self.assertEqual(self.session.run(["pgrep", "-af", "backend[.]"]).stdout, "")
         # Also when the instance has no chance to say goodbye.
+        ready = self.ready_helpers()
         self.launcher("start")
         self.assertEqual((self.layers(), self.state()), ([], "closed"))
+        self.wait(lambda: self.ready_helpers() > ready, "the helper is not ready")
+        self.assertEqual(len(self.helpers()), 1)
         self.session.run(["kill", "-KILL", *self.instances()], check=True)
         self.wait(lambda: not self.helpers(), "the helper outlived the instance")
 
@@ -372,19 +457,20 @@ class UseTest(LiveTestCase):
 
     def test_flatpak_application_and_icons(self):
         self.open_launcher()
-        self.session.press("Up")  # The last row, so the applications are in view.
+        self.type("Qx")  # Only the applications of this test, so their icons are in view.
         self.wait(lambda: {FILE_ICON, THEME_ICON} <= self.picture().colors(), "an icon is missing")
         self.evidence("applications-with-icons")
-        self.assertEqual(self.type("Qxdelta"), 1)
+        self.assertEqual(self.type("delta", "Qxdelta"), 1)
         self.wait(lambda: THEME_ICON in self.picture().colors(), "the Flatpak icon is missing")
         self.evidence("flatpak-application")
         self.session.press("Return")
         self.assertEqual(self.wait_intents()[0]["id"], "org.example.Delta.desktop")
 
     def test_keyboard_through_the_menus(self):
-        self.open_launcher()
-        self.session.press("Up", "Return")
-        self.assertEqual(self.wait_intents()[0]["id"], "gamma.desktop")
+        everything = self.open_launcher()
+        self.select(everything - 1, "Up")
+        self.session.press("Return")
+        self.assertEqual(self.wait_intents()[0]["action"], "start-application")
         self.wait_closed()
 
         self.open_launcher()
@@ -393,12 +479,12 @@ class UseTest(LiveTestCase):
         self.session.press("Escape")
         self.settle("main")
 
-        # Going back keeps the first order of the menus on screen only until the next answer: web leads now.
+        # Used once, so web leads the menus now.
         self.session.press("Down", "Down", "Tab")
         self.settle("conversions")
         self.evidence("conversions")
         self.session.press("Return")
-        category = self.wait(lambda: self.question()[2].startswith("convert:") and self.question()[2], "no category")
+        category = self.wait(lambda: (mode := self.snapshot()["mode"]).startswith("convert:") and mode, "no category")
         self.settle(category)
         self.session.press("Escape")
         self.settle("conversions")
@@ -434,10 +520,10 @@ class UseTest(LiveTestCase):
         root = self.repositories("one", "two")
         self.open_launcher()
         self.enter_menu("repos")
-        self.wait(lambda: self.answer() == 2, "the scan did not end")
-        self.settle("repos")
+        self.settle("repos", rows=2)  # After the scan.
         self.evidence("repositories")
-        self.session.press("Down", "Return")
+        self.select(1, "Down")
+        self.session.press("Return")
         self.assertEqual(self.wait_intents()[0]["argv"][2], str(root / "two"))
 
     def test_missing_index_updates_by_itself_and_never_blocks_typing(self):
@@ -454,24 +540,32 @@ class UseTest(LiveTestCase):
         self.enter_menu("files")
         self.assertEqual(self.type("report"), 1)
         self.evidence("files-building")
+        on_message = [(self.snapshot()["session"], self.generation)]
         self.session.press("Return")  # On the message, which cannot be selected.
         self.session.press("Escape")
         self.settle("main")
         self.assertEqual(self.type("Qxalpha"), 1)
-        self.assertIn("index ", (capture / "fd.log").read_text())
+        log = capture / "fd.log"
+        self.wait(lambda: log.exists() and "index " in log.read_text(), "no index is being built")
         self.assertFalse((self.home / ".cache/quickshell-launcher/files.index").exists())
         self.session.press("ctrl+a", "Delete")
-        self.wait(lambda: self.answer() == everything, "the menus are not back")
-        self.settle("main")
+        self.assertEqual(self.settle("main"), everything)
         self.enter_menu("files")
         self.assertEqual(self.type("report"), 1)
-        _, generation, _ = self.question()
-        self.assertEqual(self.requests("activate"), [line for line in self.requests("activate")
-                                                     if line["gen"] != generation])
+        on_message.append((self.snapshot()["session"], self.generation))
+        self.session.press("Return")
+        # The next answer proves that Return was handled.
+        self.session.press("BackSpace")
+        self.type("t", "report")
+        self.assertGreater(self.generation, on_message[1][1])
+        self.assertEqual([line for line in self.requests("activate")
+                          if (line["session"], line["gen"]) in on_message], [])
         activations = len(self.requests("activate"))
+        self.assertEqual(activations, 2)  # The menu, twice.
 
         hold.unlink()
-        self.settle("files", generation + 1)  # Without a key.
+        self.assertEqual(self.settle("files", "report", after=self.generation), 1)  # Without a key.
+        self.assertEqual(self.snapshot()["selected"], 0)
         self.evidence("files-after-building")
         self.session.press("Return")
         self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "report.txt")])
@@ -484,7 +578,9 @@ class UseTest(LiveTestCase):
         self.evidence("quick-actions")
         self.session.press("Return")
         accepted, command = self.wait_intents(2)
-        self.assertEqual(self.layers(), [])
+        hidden = [line["ts"] for line in self.trace() if line.get("point") == "hidden"]
+        self.assertTrue(hidden and hidden[0] < command["ts"], f"the command of {command['ts']} ran before {hidden}")
+        self.wait_closed()
         self.assertEqual((accepted["action"], command["action"]), ("quick-action", "quick-action-command"))
         self.assertEqual(command["argv"][0], "hyprpicker")
         self.assertGreaterEqual(command["ts"] - accepted["ts"], 200_000_000)
@@ -507,10 +603,10 @@ class UseTest(LiveTestCase):
         self.launcher("stop")
 
         searched = set()
-        for path in self.session.directory.rglob("*"):
-            if path.is_file() and not path.is_symlink() and path != self.home / ".clipboard.sqlite":
+        for path, content in file_contents(self.session.directory):
+            if path != self.home / ".clipboard.sqlite":
                 searched.add(path.name)
-                self.assertNotIn(CANARY.split()[0].encode(), path.read_bytes(), path)
+                self.assertNotIn(CANARY.split()[0].encode(), content, path)
         self.assertLessEqual({"intents.jsonl", "trace.jsonl", "submenu-usage.json", "log.log", "log.qslog"}, searched)
 
 
@@ -535,14 +631,15 @@ class HelperLossTest(LiveTestCase):
     def test_killed_while_open(self):
         self.open_launcher()
         self.type("Zzgam")
-        before = self.picture()
+        before = self.generation
         old = self.kill_helper()
-        self.wait(lambda: self.picture().pixels != before.pixels, "the status line says nothing")
+        self.wait_status("Search stopped. Restarting…")
         self.evidence("helper-stopped")
         self.assertTrue(2 < self.one_new_helper(old) < 5)
         # Asks again by itself, then answers the next key.
-        self.settle("main", 6)
-        self.assertEqual(self.type("ma"), 1)
+        self.settle("main", "Zzgam", after=before)
+        self.wait_status(HINT)
+        self.assertEqual(self.type("ma", "Zzgamma"), 1)
         self.evidence("helper-back")
         self.session.press("Return")
         self.assertEqual(self.wait_intents()[0]["id"], "gamma.desktop")
@@ -550,7 +647,7 @@ class HelperLossTest(LiveTestCase):
 
     def test_killed_while_hidden(self):
         self.launcher("start")
-        self.wait(self.helpers, "no helper")
+        self.wait(self.ready_helpers, "no helper is ready")
         old = self.kill_helper()
         self.open_launcher()  # During the pause before the restart; the answer comes after it.
         self.assertNotEqual(self.helpers(), old)
@@ -572,6 +669,7 @@ class HelperLossTest(LiveTestCase):
         self.launcher("open")
         self.wait(self.layers, "no window appeared")
         self.wait(lambda: self.log().count("failed to start") >= 3, "not three attempts", 12)
+        self.wait_status("Search is unavailable. Reopen the launcher to retry.")
         self.evidence("helper-unavailable")
         (tools / "python3").symlink_to(shutil.which("python3"))
         self.assertEqual(self.helpers(), [])

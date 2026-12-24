@@ -20,7 +20,7 @@ import QtQuick.Layouts
 //     `helperRunning: false`. It then holds its messages until helperStarted().
 //   - Set `tracing` once, before the first show(), to have the timing points of the protocol sent.
 //   - Give the window the keyboard. The search field is the focused item from show() on; nothing else takes focus.
-// Useful to read: `shown`, `session`, `generation`, `mode`, `text`, `rows`, `selected`, `waiting`, `helperUnavailable`.
+// Useful to read: `shown`, `session`, `generation`, `mode`, `text`, `rows`, `selected`, `status`, `waiting`, `helperUnavailable`.
 Rectangle {
     id: app
     readonly property Theme theme: Theme {}
@@ -53,6 +53,7 @@ Rectangle {
     property var mainRows: [] // the last ones of the main menu without a text
     readonly property alias rows: list.rows
     readonly property alias selected: list.selected
+    readonly property alias status: strip.text
     readonly property alias clicksIgnored: clickGuard.running // shortly after the mode changed
 
     readonly property string mainPlaceholder: "Search applications…"
@@ -121,6 +122,7 @@ Rectangle {
         stack = []
         clickGuard.stop()
         enter({mode: "main", text: "", placeholder: mainPlaceholder, back: ""})
+        field.forgetEdits()
     }
 
     function receive(message) {
@@ -177,6 +179,7 @@ Rectangle {
     }
 
     function enter(place) {
+        if (place.mode !== mode) list.fill([]) // rows of one mode must not stand under the placeholder of another
         mode = place.mode
         placeholder = place.placeholder ?? ""
         backLabel = place.back || "← Back"
@@ -289,6 +292,7 @@ Rectangle {
     Timer { id: clickGuard; interval: 400 }
 
     ColumnLayout {
+        id: column
         anchors { fill: parent; margins: app.theme.inset; bottomMargin: app.theme.gap }
         spacing: app.theme.gap
 
@@ -307,7 +311,7 @@ Rectangle {
                 Layout.fillWidth: true
                 focus: true
                 placeholderText: app.placeholder
-                onTextChanged: app.edited(text)
+                onTextChanged: if (!forgetting) app.edited(text)
                 onStepped: down => list.step(down)
                 onActivated: key => app.activate(list.selected, key)
                 onEscaped: app.goBack()
@@ -315,6 +319,7 @@ Rectangle {
         }
         ResultList {
             id: list
+            head: column.y + y
             objectName: "results"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -322,6 +327,7 @@ Rectangle {
             onClicked: index => app.click(index)
         }
         ColumnLayout {
+            id: foot
             Layout.fillWidth: true
             spacing: app.theme.unit
             Rectangle {
@@ -330,6 +336,8 @@ Rectangle {
                 color: app.theme.line
             }
             StatusLine {
+                id: strip
+                head: column.y + foot.y + y
                 objectName: "strip"
                 Layout.fillWidth: true
                 readonly property bool stopped: !app.helperRunning && app.exits > 0

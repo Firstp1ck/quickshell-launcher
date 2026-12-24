@@ -24,8 +24,8 @@
     ]}},
     {"do": "helper-stopped"},
     {"do": "hide"},
-    {"do": "helper-started"},
     {"receive": {"event": "ready", "protocol": 1}},
+    {"do": "helper-started"},
     {"do": "show"},
     {"send": {"op": "open", "session": 2}},
     {"receive": {"event": "rows", "session": 2, "gen": 0, "rows": [
