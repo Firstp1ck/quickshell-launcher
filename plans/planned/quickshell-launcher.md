@@ -198,7 +198,7 @@ Order: 0, 1a and 2 in parallel → 1b → 3 → 4.
 
 Progress: wave 0 merged into `feat/launcher` at `fe9003b` (2026-12-24). Waves 1a and 2 started before the edge-case search ended; its accepted findings were sent to both workers as a follow-up. Wave 2 merged at `ef35d54` (`qmllint` clean, 122 offscreen tests, re-run by the orchestrator). Wave 1a merged at `bb8b559` (130 tests, re-run by the orchestrator; the worker also compared the old and the new engine on 1,020 queries across all modes without a difference).
 
-Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps its display `1.00000000000`; the calculator rejects numbers of 1e100 or more only when typed, not as results (E15 named this limit imprecisely). The interface sends main-menu queries without the 100 ms pause; the measured phase treats that as part of its baseline.
+Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps its display `1.00000000000`; the calculator rejects numbers of 1e100 or more only when typed, not as results (E15 named this limit imprecisely). The interface sends main-menu queries without the 100 ms pause; the measured phase treats that as part of its baseline. Wave 1b merged at `5384976` (53 tests, re-run by the orchestrator; every protocol example and fixture step validates). Wave 3 and the fixes of the first backend review started from there.
 
 ## Review and later phases
 
@@ -210,6 +210,26 @@ Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps it
 6. Final gates once on the final tree (`./dev.sh check`), ledger evidence, merge `feat/launcher` into local `main`, move this plan to `plans/archive/`.
 
 Deviations from the `implement` skill, with reasons: no push and no pull request (local repository without a remote; needs separate authorization); the GUI breaker step is replaced by the `review-extended` run the user asked for; the final whole-change review is the Sol review the user asked for.
+
+## Review record
+
+### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
+
+Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| R1 | A state or cache directory that resolves into the old launcher's directory (a symlink) lets the import and the history writers change the old launcher's files. | Accepted: resolved directories are compared before any write; writers refuse. |
+| R2 | An unreadable source is recorded as missing and the import never runs again. | Accepted: only "does not exist" is a skip; other errors leave the marker unwritten. |
+| R3 | A truncated index, a repository cache with non-path entries and a rate cache with a non-numeric time are copied as valid. | Accepted: each is validated; a damaged rate time also counts as stale later. |
+| R4 | A command-line test could reach the real ECB address if its local source failed. | Accepted: the shared test environment points both rate sources at local files. |
+| R5 | The cancellation test passes with cancellation switched off. | Accepted: the test measures from the cancel signal. |
+| R6 | Two assertions accept wrong results (`sin(pi/2)` as `1`; clipboard search beyond the preview). | Accepted: exact string; row kind and id. |
+| R7 | A lock file that is a FIFO stalls the import before its two-second limit starts. | Accepted: non-blocking open, regular files only. |
+
+Weaknesses the reviewer found in the old engine itself, unchanged by this work and left as they are: the payload for `fzf` is written before the search deadline starts; an unreadable history file is treated as empty and then replaced; the index and its roots file are replaced in two steps.
+
+Open points from wave 1b, not changed: message rows for input errors carry no warning tone (the engine has none; the fixtures showed one); a file whose name is not valid UTF-8 can be found by typing but not opened, as in the current launcher, because `fzf` replaces the invalid bytes.
 
 ## Problems
 
