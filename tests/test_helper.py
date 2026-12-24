@@ -155,11 +155,7 @@ def remaining():
     return found
 helper.open({"op": "open", "session": 1})
 helper.query({"op": "query", "session": 1, "gen": 1, "mode": "clipboard", "text": ""})
-deadline = time.monotonic() + 10
-while helper.session.rows is None or helper.session.rows[0].kind != "clipboard":
-    assert time.monotonic() < deadline
-    time.sleep(0.01)
-time.sleep(0.1)  # The query worker lets go of its own references after the rows are set.
+helper.workers["query"].finish(time.monotonic() + 10)
 before = remaining()
 helper.activate({"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "enter"})
 helper.close({"op": "close", "session": 1})
