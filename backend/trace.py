@@ -32,33 +32,39 @@ class Trace:
         self.descriptor = None
         print(f"Launcher trace: {error}", file=sys.stderr)
 
-    def request(self, message):
-        if self.descriptor is not None:
-            self._write("op", message["op"], message, protocol.REQUESTS[message["op"]])
+    def request(self, message, received):
+        """Record a request with the time it was read, which can be earlier than that of the line above."""
+        if self.descriptor is None:
+            return
+        fields = protocol.REQUESTS[message["op"]]
+        if message["op"] == "trace":
+            self._write("point", message["point"], message, fields, received, side="qml")
+        else:
+            self._write("op", message["op"], message, fields, received)
 
-    def invalid_request(self):
+    def invalid_request(self, received):
         # Even the name of a request that failed validation could be arbitrary text.
         if self.descriptor is not None:
-            self._write("op", "invalid", {}, {})
+            self._write("op", "invalid", {}, {}, received)
 
     def event(self, message):
         if self.descriptor is not None:
             defined = protocol.EVENTS[message["event"]]
             if message["event"] == "effect":
                 defined = {**defined, **protocol.EFFECTS[message["effect"]]}
-            self._write("event", message["event"], message, defined)
+            self._write("event", message["event"], message, defined, time.monotonic_ns())
 
-    def _write(self, key, name, message, defined):
+    def _write(self, key, name, message, defined, stamp, side="helper"):
         # Only fields the protocol defines for this message were validated; others can hold anything.
-        line = {"ts": time.monotonic_ns(), "side": "helper", key: name,
+        line = {"ts": stamp, "side": side, key: name,
                 **{field: message[field] for field in FIELDS if field in defined}}
         # An unknown mode is a valid request, answered with an error row, and could be any text.
         if "mode" in line and line["mode"] not in MODES:
             line["mode"] = "other"
-        if name == "rows":
+        if (key, name) == ("event", "rows"):
             line["rows"] = len(message["rows"])
         try:
-            # One write per line: QML appends to the same file.
+            # One write per line, so a reader and a helper that is killed never leave half of one.
             os.write(self.descriptor, json.dumps(line).encode() + b"\n")
         except OSError as error:
             self._give_up(error)

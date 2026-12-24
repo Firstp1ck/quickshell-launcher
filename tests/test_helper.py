@@ -75,6 +75,29 @@ os._exit(rates.thread.is_alive())
 """
 
 
+# A close waits for the lock, so the point behind it is handled only after the release.
+HELD_LOCK = """
+import os, threading, time
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace, serve
+from queue import SimpleQueue
+trace = Trace(os.environ["LAUNCHER_TRACE"])
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+requests, writer = os.pipe()
+ended = SimpleQueue()
+with helper.lock:
+    threading.Thread(target=serve, args=(helper, requests, ended), daemon=True).start()
+    os.write(writer, b'{"op": "close", "session": 1}\\n{"op": "trace", "point": "hidden", "session": 1, "gen": 0}\\n')
+    time.sleep(1)
+    with open(os.environ["FAKE_CAPTURE"] + "/released", "w") as output:
+        output.write(str(time.monotonic_ns()))
+os.close(writer)
+ended.get(timeout=10)
+assert ended.get(timeout=10) == 0
+os._exit(0)
+"""
+
+
 class QuietTestCase(HelperTestCase):
     """Fresh caches, so that opening finds nothing to refresh and only asked events arrive."""
 
@@ -907,6 +930,9 @@ class TraceTests(QuietTestCase):
         helper.send("activate", session=1, gen=len(modes), row=0, key="tab", mode=canary)
         helper.wait(event="effect")
         helper.send("close", session=1, **unknown)
+        helper.send("trace", point="hidden", session=1, **{**unknown, "gen": 5}, op_name=canary, text=canary)
+        helper.send("trace", point=canary, session=1, gen=5)
+        helper.wait(event="error")
         helper.fence()
         self.assertNotIn(canary, trace.read_text())
         lines = [json.loads(line) for line in trace.read_text().splitlines()]
@@ -918,4 +944,55 @@ class TraceTests(QuietTestCase):
             {"op": "activate", "session": 1, "gen": len(modes)},
             {"op": "close", "session": 1},
             {"op": "invalid"},
+            {"op": "invalid"},
         ])
+        self.assertEqual([{name: value for name, value in line.items() if name != "ts"}
+                          for line in lines if "point" in line],
+                         [{"side": "qml", "point": "hidden", "session": 1, "gen": 5}])
+
+    def test_points_of_the_interface(self):
+        trace = self.root / "trace.jsonl"
+        os.environ["LAUNCHER_TRACE"] = str(trace)
+        helper = self.start()
+        begin = time.monotonic_ns()
+        helper.send("trace", point="shown", session=1, gen=0)  # Before the session exists.
+        rows = helper.open()
+        for point in ("rows", "painted", "visible", "hidden"):
+            helper.send("trace", point=point, session=1, gen=0)
+        helper.fence()
+        end = time.monotonic_ns()
+        for refused in ({"point": "started"}, {"point": None}, {}):
+            since = len(helper.events)
+            helper.send("trace", session=1, gen=0, **refused)
+            helper.wait(since, event="error")
+        # No point changed the session or was answered.
+        self.assertEqual([event["event"] for event in helper.events], ["ready", "rows"] + ["error"] * 4)
+        row = index_of(rows, title="Calculate")
+        self.assertEqual(helper.activate(row)["mode"], "calculator")
+
+        lines = [json.loads(line) for line in trace.read_text().splitlines()]
+        points = [line for line in lines if "point" in line]
+        stamps = [line.pop("ts") for line in points]
+        self.assertEqual(points, [{"side": "qml", "point": point, "session": 1, "gen": 0}
+                                  for point in ("shown", "rows", "painted", "visible", "hidden")])
+        self.assertEqual(stamps, sorted(stamps))
+        self.assertTrue(begin < stamps[0] and stamps[-1] < end)
+
+    def test_a_request_is_stamped_when_it_is_read(self):
+        trace = self.root / "trace.jsonl"
+        os.environ["LAUNCHER_TRACE"] = str(trace)
+        script = write_text(self.root / "held.py", HELD_LOCK)
+        subprocess.run([sys.executable, "-B", str(script)], cwd=PROJECT, check=True, timeout=20,
+                       env={**os.environ, "PYTHONPATH": str(PROJECT)}, stdout=subprocess.DEVNULL)
+        line = next(line for line in map(json.loads, trace.read_text().splitlines()) if "point" in line)
+        released = int((self.capture / "released").read_text())
+        self.assertLess(line["ts"], released)
+
+    def test_points_leave_nothing_without_a_trace(self):
+        helper = self.start()
+        helper.open()
+        before = {path for path in self.root.rglob("*")}
+        helper.send("trace", point="shown", session=1, gen=0)
+        helper.fence()
+        self.assertEqual({path for path in self.root.rglob("*")}, before)
+        self.assertEqual([event["event"] for event in helper.events], ["ready", "rows", "error"])

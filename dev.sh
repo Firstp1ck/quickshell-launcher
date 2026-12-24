@@ -17,6 +17,11 @@ Usage: ./dev.sh <command>
   test                      Run all Python tests except the nested ones.
   qml-test                  Run the interface tests without a window.
   render <folder>           Draw the interface in every state to PNG files.
+  bench [--quick] [--out <file>]
+                            Time the launcher on generated data: the helper alone, then the window in a nested
+                            session. Not part of check.
+  bench compare <before.json> <after.json>
+                            Compare two results of bench.
   nested-smoke              Run the smoke test of the nested live session.
   nested-live               Run the launcher's live tests in nested sessions.
                             LAUNCHER_EVIDENCE=<folder> keeps their screenshots.
@@ -51,7 +56,7 @@ lint() {
     "$qmllint" quickshell/launcher/*.qml
     shellcheck dev.sh bin/quickshell-launcher
     cache=$(mktemp -d)
-    PYTHONPYCACHEPREFIX=$cache python3 -m compileall -q backend tests || status=$?
+    PYTHONPYCACHEPREFIX=$cache python3 -m compileall -q backend bench tests || status=$?
     rm -r -- "$cache"
     return "$status"
 }
@@ -113,6 +118,11 @@ case $command in
     nested)
         shift
         exec python3 -B "$root/tests/nested/session.py" "$@"
+        ;;
+    bench)
+        shift
+        # -P keeps the working directory, where the paths in the arguments belong, out of the module search.
+        PYTHONPATH=$root exec python3 -B -P -m bench "$@"
         ;;
     render)
         (($# == 2)) || misuse "render takes one folder"

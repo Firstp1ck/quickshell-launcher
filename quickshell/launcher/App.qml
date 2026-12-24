@@ -18,6 +18,7 @@ import QtQuick.Layouts
 //     after the first. App stops asking after three exits in a row and asks again, without a delay, in show().
 //   - When the window can be shown before the first helper accepts messages, create App with
 //     `helperRunning: false`. It then holds its messages until helperStarted().
+//   - Set `tracing` once, before the first show(), to have the timing points of the protocol sent.
 //   - Give the window the keyboard. The search field is the focused item from show() on; nothing else takes focus.
 // Useful to read: `shown`, `session`, `generation`, `mode`, `text`, `rows`, `selected`, `waiting`, `helperUnavailable`.
 Rectangle {
@@ -46,6 +47,9 @@ Rectangle {
     property var stack: [] // the earlier {mode, text, placeholder, back}
     property var notice: null // {text, tone} in place of the hint, until the mode changes
 
+    property bool tracing: false
+    property var unpainted: [] // {point, gen, stage} of the points that wait for a frame
+
     property var mainRows: [] // the last ones of the main menu without a text
     readonly property alias rows: list.rows
     readonly property alias selected: list.selected
@@ -72,6 +76,8 @@ Rectangle {
         reset()
         list.fill(mainRows)
         startWaiting()
+        trace("shown", 0)
+        traceFrame("visible")
         open()
         field.forceActiveFocus()
         if (helperUnavailable) {
@@ -89,6 +95,8 @@ Rectangle {
         // Nothing that was typed or found stays in memory, except for `mainRows`.
         reset()
         list.fill([])
+        unpainted = []
+        trace("hidden", generation)
         if (opened && helperRunning) send({op: "close", session: session})
     }
 
@@ -121,6 +129,8 @@ Rectangle {
             exits = 0
             if (!shown || message.session !== session || message.gen !== generation) return
             list.fill(message.rows, repeating)
+            trace("rows", generation)
+            traceFrame("painted")
             settle()
             if (mode === "main" && !text) mainRows = message.rows
             break
@@ -238,6 +248,34 @@ Rectangle {
         repeating = false
         slow = false
         patienceTimer.stop()
+    }
+
+    function trace(point, gen) {
+        if (tracing && helperRunning) send({op: "trace", point: point, session: session, gen: gen})
+    }
+
+    // Sends `point` with the first frame that is drawn from now on.
+    function traceFrame(point) {
+        if (tracing) unpainted = unpainted.concat({point: point, gen: generation, stage: 0})
+    }
+
+    // A frame passes the stages 1 (it begins), 2 (it took over the items) and 3 (the compositor has it).
+    // Rendering has its own thread, so the end of an earlier frame can arrive after a point was set.
+    // Only a point that saw all three in order is in the frame.
+    function frameReached(stage) {
+        if (!unpainted.length) return
+        const next = unpainted.map(each => each.stage === stage - 1 ? Object.assign({}, each, {stage: stage}) : each)
+        unpainted = next.filter(each => each.stage < 3)
+        for (const each of next) {
+            if (each.stage === 3) trace(each.point, each.point === "visible" ? generation : each.gen)
+        }
+    }
+
+    Connections {
+        target: app.tracing ? app.Window.window : null
+        function onAfterAnimating() { app.frameReached(1) }
+        function onAfterSynchronizing() { app.frameReached(2) }
+        function onFrameSwapped() { app.frameReached(3) }
     }
 
     implicitWidth: theme.window.width

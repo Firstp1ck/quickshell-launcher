@@ -114,6 +114,81 @@ TestCase {
         compare(ops(), ["close"])
     }
 
+    // Timing points
+
+    function points() {
+        return stage.sent.map(each => each.op === "trace" ? each.point + " " + each.session + "." + each.gen : each.op)
+    }
+    function test_points_over_an_opening_and_a_query() {
+        app.tracing = true
+        app.show()
+        compare(points(), ["shown 1.0", "open"])
+        tryVerify(() => points().length === 3)
+        rows(paths)
+        compare(points(), ["shown 1.0", "open", "visible 1.0", "rows 1.0"])
+        tryVerify(() => points().length === 5)
+        compare(points()[4], "painted 1.0")
+        waitForRendering(app)
+        compare(points().length, 5) // each point once, whatever is drawn later
+
+        stage.sent = []
+        field().text = "abc"
+        rows(names(["late"]), {gen: 0}) // of an earlier question
+        compare(points(), ["query"])
+        rows(names(["found"]))
+        compare(points(), ["query", "rows 1.1"])
+        tryVerify(() => points().length === 3)
+        compare(points()[2], "painted 1.1")
+
+        stage.sent = []
+        app.hide()
+        app.hide()
+        compare(points(), ["hidden 1.1", "close"])
+        compare(stage.sent[0], {op: "trace", point: "hidden", session: 1, gen: 1})
+    }
+    function test_a_point_waits_for_a_whole_frame_of_its_own() {
+        app.tracing = true
+        app.show()
+        app.unpainted = []
+        stage.sent = []
+        rows(paths)
+        // The end of a frame that began before the rows arrived.
+        app.frameReached(2)
+        app.frameReached(3)
+        compare(points(), ["rows 1.0"])
+        app.frameReached(1)
+        app.frameReached(3)
+        compare(points(), ["rows 1.0"])
+        app.frameReached(2)
+        app.frameReached(3)
+        compare(points(), ["rows 1.0", "painted 1.0"])
+    }
+    function test_hiding_drops_a_point_without_its_frame() {
+        app.tracing = true
+        app.show()
+        rows(paths)
+        app.hide()
+        compare(points(), ["shown 1.0", "open", "rows 1.0", "hidden 1.0", "close"])
+        compare(app.unpainted, [])
+    }
+    function test_no_points_without_a_helper() {
+        app.tracing = true
+        app.helperStopped()
+        app.show()
+        app.hide()
+        compare(stage.sent, [])
+    }
+    function test_no_points_without_tracing() {
+        app.show()
+        rows(paths)
+        field().text = "abc"
+        rows(paths)
+        waitForRendering(app)
+        app.hide()
+        compare(ops(), ["open", "query", "close"])
+        compare(app.unpainted, [])
+    }
+
     // Selection and keys
 
     function test_selection_skips_messages_and_wraps() {
