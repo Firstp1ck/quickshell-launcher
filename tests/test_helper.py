@@ -260,6 +260,36 @@ os._exit(helper.workers["actions"].thread.is_alive())
 """
 
 
+# The gate keeps the quick action back until everything that happens before it has been handled.
+QUICK_ACTION_WAIT = """
+import os, sys, threading, time
+from backend import helper as module
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace
+moment, module.HIDE_LIMIT = sys.argv[1], float(sys.argv[2])
+trace = Trace()
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+helper.start()
+gate = threading.Event()
+helper.workers["actions"].submit(gate.wait, 10)
+helper.open({"op": "open", "session": 1})
+helper.query({"op": "query", "session": 1, "gen": 1, "mode": "quick:audio", "text": ""})
+helper.workers["query"].finish(time.monotonic() + 10)
+helper.activate({"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "enter"})
+if moment == "closed":
+    helper.close({"op": "close", "session": 1})
+elif moment == "replaced":
+    helper.open({"op": "open", "session": 2})
+elif moment == "another closed":
+    helper.close({"op": "close", "session": 2})
+elif moment == "opened again":
+    helper.open({"op": "open", "session": 1})
+gate.set()
+helper.workers["actions"].finish(time.monotonic() + 10)
+os._exit(helper.workers["actions"].thread.is_alive() or len(helper.activations))
+"""
+
+
 class QuietTestCase(HelperTestCase):
     """Fresh caches, so that opening finds nothing to refresh and only asked events arrive."""
 
@@ -716,14 +746,81 @@ class ActivationTests(QuietTestCase):
         row = index_of(helper.query("quick:audio"), title="Mute/unmute speakers")
         self.assertEqual(helper.activate(row, "tab"), NONE)
         self.assertEqual(helper.activate(row), CLOSE)
+        helper.close()
         first, second = wait_until(lambda: self.intents() if len(self.intents()) == 2 else None)
         self.assertEqual((first["action"], first["name"]), ("quick-action", "mute-output"))
         self.assertEqual((second["action"], second["argv"]),
                          ("quick-action-command", ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]))
-        closed = [json.loads(line) for line in (self.root / "trace.jsonl").read_text().splitlines()
-                  if json.loads(line).get("event") == "effect"][-1]["ts"]
+        trace = [json.loads(line) for line in (self.root / "trace.jsonl").read_text().splitlines()]
+        effect = [line["ts"] for line in trace if line.get("event") == "effect"][-1]
+        closed, = (line["ts"] for line in trace if line.get("op") == "close")
+        self.assertLess(effect, first["ts"])
         self.assertLess(closed, first["ts"])
         self.assertGreaterEqual(second["ts"] - first["ts"], 200_000_000)
+
+    def choose_quick_action(self):
+        """Activate one and return the helper, which has written the effect and waits for the window."""
+        helper = self.start()
+        helper.open()
+        helper.query("quick:audio")
+        self.assertEqual(helper.activate(0), CLOSE)
+        return helper
+
+    def test_quick_action_waits_until_the_window_is_hidden(self):
+        for name, hide in (("close", HelperProcess.close), ("newer opening", HelperProcess.open)):
+            with self.subTest(name):
+                self.intents_file.unlink(missing_ok=True)
+                helper = self.choose_quick_action()
+                time.sleep(0.6)  # Three times the delay of the command.
+                self.assertEqual(self.intents(), [])
+                hide(helper)
+                intents = wait_until(lambda: self.intents() if len(self.intents()) == 2 else None)
+                self.assertEqual([intent["action"] for intent in intents], ["quick-action", "quick-action-command"])
+
+    def test_quick_action_does_not_wait_for_a_session_that_has_ended(self):
+        for moment in ("closed", "replaced"):
+            with self.subTest(moment):
+                self.intents_file.unlink(missing_ok=True)
+                self.run_quick_action(moment, 0)
+                self.assertEqual(self.intents()[0]["action"], "quick-action")
+                wait_until(lambda: len(self.intents()) == 2)
+
+    def test_quick_action_is_dropped_with_a_notification_if_the_window_stays(self):
+        for moment in ("nothing", "another closed", "opened again"):
+            with self.subTest(moment):
+                self.intents_file.unlink(missing_ok=True)
+                self.run_quick_action(moment, 0.2)
+                self.assertEqual([intent["argv"] for intent in self.intents()], [
+                    ["notify-send", "Launcher", "The launcher window did not close, so the action was not run"]])
+
+    def run_quick_action(self, moment, limit):
+        result = subprocess.run([sys.executable, "-B", "-c", QUICK_ACTION_WAIT, moment, str(limit)], cwd=PROJECT,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_exit_ends_the_wait_for_the_window(self):
+        endings = {"end of input": lambda helper: helper.process.stdin.close(),
+                   "SIGTERM": lambda helper: helper.process.terminate()}
+        for name, end in endings.items():
+            with self.subTest(name):
+                self.stderr.unlink(missing_ok=True)
+                helper = self.choose_quick_action()
+                end(helper)
+                status, seconds = helper.finish()
+                self.assertEqual(status, 0)
+                self.assertLess(seconds, 1)
+                self.assertEqual(self.stderr.read_text(), "Launcher helper: dropped an activation that had not ended "
+                                                          "at the exit: action, row 0 (session 1, gen 1)\n")
+        self.assertEqual(self.intents(), [])
+
+    def test_quick_action_runs_if_the_input_ends_after_the_close(self):
+        helper = self.choose_quick_action()
+        helper.close()
+        helper.process.stdin.close()
+        self.assertEqual(helper.finish()[0], 0)
+        self.assertEqual(self.intents()[0]["action"], "quick-action")
+        wait_until(lambda: len(self.intents()) == 2)
+        self.assertEqual(self.stderr.read_text(), "")
 
 
 class RateTests(QuietTestCase):

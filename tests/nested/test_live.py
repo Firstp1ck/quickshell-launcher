@@ -682,26 +682,30 @@ class UseTest(LiveTestCase):
         self.type("color")
         self.evidence("quick-actions")
         self.session.press("Return")
-        listed = 0  # The start of the last question for which the compositor still had the window.
+        samples = []  # (before the question, after the answer, whether the compositor has the window)
 
-        def gone():
-            nonlocal listed
+        def ran():
             begin = time.monotonic_ns()
-            if self.layers():
-                listed = begin
-                return False
-            return len(self.intents()) >= 2
-        self.wait(gone, "the window or the command is missing")
+            listed = bool(self.layers())
+            samples.append((begin, time.monotonic_ns(), listed))
+            return not listed and len(self.intents()) >= 2
+        self.wait(ran, "the window or the command is missing")
         accepted, command = self.intents()
-        self.assertLess(listed, command["ts"], "the compositor still showed the window when the command ran")
-        hidden = [line["ts"] for line in self.trace() if line.get("point") == "hidden"]
-        self.assertTrue(hidden and hidden[0] < command["ts"], f"the command of {command['ts']} ran before {hidden}")
-        self.wait_closed()
         self.assertEqual((accepted["action"], command["action"]), ("quick-action", "quick-action-command"))
         self.assertEqual(command["argv"][0], "hyprpicker")
-        self.assertGreaterEqual(command["ts"] - accepted["ts"], 200_000_000)
-        # The window sends `close` after it was hidden.
-        self.assertLess(self.requests("close")[-1]["ts"], command["ts"])
+        # The window sends `close` after it was hidden, and all three times come from the clock of this computer.
+        hidden, = (line["ts"] for line in self.trace() if line.get("point") == "hidden")
+        close, = (line["ts"] for line in self.requests("close"))
+        self.assertLess(hidden, close)
+        self.assertLess(close, accepted["ts"])
+        self.assertGreaterEqual(command["ts"] - close, 200_000_000)
+        times = [((begin - command["ts"]) // 1_000_000, (end - command["ts"]) // 1_000_000, listed)
+                 for begin, end, listed in samples]
+        self.assertTrue(any(end < command["ts"] and not listed for _, end, listed in samples),
+                        f"no answer from before the command shows the window gone; ms from the command: {times}")
+        self.assertFalse(any(begin > command["ts"] and listed for begin, _, listed in samples),
+                         f"the window was there after the command; ms from the command: {times}")
+        self.wait_closed()
 
     def test_clipboard_text_leaves_no_trace(self):
         self.open_launcher()

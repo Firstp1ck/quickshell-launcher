@@ -34,6 +34,7 @@ DISPATCH_LIMIT = 0.5
 COPY_END_LIMIT = 0.1
 REPORT_LIMIT = 0.1  # After SHUTDOWN_LIMIT, for naming dropped activations; standard error can be a full pipe.
 INPUT_ENDED = None  # Takes the place of an exit status: the dispatching thread reports that one.
+HIDE_LIMIT = 2  # For the interface to report that the window is hidden, before a quick action is dropped.
 INDEX_WAIT_LIMIT = 180  # The time engine.refresh_file_index allows a build, here one of another process.
 INDEX_WAIT_STEP = 0.25
 RATE_MODES = ["conversions", "convert:", "calculator"]
@@ -129,6 +130,7 @@ class Session:
 
     def __init__(self, number, stopping):
         self.number = number
+        self.hidden = False  # Whether the interface has reported that; guarded by Helper.hiding.
         self.generation = 0  # The newest one received; mode and rows belong to it.
         self.mode = "main"
         self.rows = None  # The suggestions once they were sent.
@@ -186,6 +188,8 @@ class Helper:
         self.actions = actions
         self.lock = threading.RLock()
         self.stopping = threading.Event()
+        # Not the lock above: a quick action waits on it for the request that is handled under that one.
+        self.hiding = threading.Condition()
         self.session = None
         self.activations = []  # Those that have not ended.
         self.abandoned = threading.Event()  # Set when the exit no longer waits for them.
@@ -211,6 +215,8 @@ class Helper:
     def shutdown(self, deadline):
         """End every child the helper waits for; programs started for the user keep running."""
         self.stopping.set()
+        with self.hiding:
+            self.hiding.notify_all()
         self.workers["actions"].finish(deadline - 2 * COPY_END_LIMIT)
         self.abandoned.set()
         self.actions.end_copy(COPY_END_LIMIT)
@@ -256,6 +262,8 @@ class Helper:
         with self.lock:
             if self.session:
                 self.session.cancel()
+                if request["session"] > self.session.number:
+                    self.window_hidden(self.session)
             self.search.clear_session()
             session = self.session = Session(request["session"], self.stopping)
             self.search.repos_loading = False
@@ -301,14 +309,26 @@ class Helper:
                 mode = session.mode
                 activation.kind = suggestion.kind
         # Refusals go through the worker too, so effects keep the order of the requests.
-        self.workers["actions"].submit(self.run_activation, activation, suggestion, mode)
+        self.workers["actions"].submit(self.run_activation, activation, session, suggestion, mode)
 
     def close(self, request):
         with self.lock:
             if self.session and self.session.number == request["session"]:
                 self.session.cancel()
+                self.window_hidden(self.session)
                 self.session = None
             self.search.clear_session()
+
+    def window_hidden(self, session):
+        with self.hiding:
+            session.hidden = True
+            self.hiding.notify_all()
+
+    def wait_hidden(self, session):
+        """Return whether the window of the session is hidden, at the latest after HIDE_LIMIT or at the exit."""
+        with self.hiding:
+            self.hiding.wait_for(lambda: session.hidden or self.stopping.is_set(), HIDE_LIMIT)
+            return session.hidden
 
     # Queries and activations
 
@@ -348,19 +368,19 @@ class Helper:
         session.awaits_index = True
         return engine.BUILDING_INDEX
 
-    def run_activation(self, activation, suggestion, mode):
+    def run_activation(self, activation, session, suggestion, mode):
         if self.abandoned.is_set():
             return
         ended = True  # Also if it fails, which the worker reports.
         try:
-            ended = self.carry_out(activation.request, suggestion, mode)
+            ended = self.carry_out(activation.request, session, suggestion, mode)
         finally:
             # Otherwise it stays listed for the exit to name, which may also have kept back its effect.
             if ended and not self.abandoned.is_set():
                 self.activations.remove(activation)
 
-    def carry_out(self, request, suggestion, mode):
-        """Do what the row does; return False if a quick action was dropped."""
+    def carry_out(self, request, session, suggestion, mode):
+        """Do what the row does; return False if the exit dropped a quick action."""
         def send_effect(decision):
             if self.abandoned.is_set():
                 return False
@@ -373,10 +393,16 @@ class Helper:
             return True
         decision = engine.decide(suggestion, request["key"], mode)
         if decision.after_close:
-            # The window may still be there if the event was not written. A write that waited until the
-            # exit comes too late as well.
-            if not send_effect(decision) or self.abandoned.is_set():
+            # The window may still be there if the event was not written, and also while it is on its way.
+            if not send_effect(decision):
                 return False
+            hidden = self.wait_hidden(session)
+            # A write that waited until the exit comes too late as well.
+            if self.abandoned.is_set() or (not hidden and self.stopping.is_set()):
+                return False
+            if not hidden:
+                self.actions.notify("The launcher window did not close, so the action was not run")
+                return True
             outcome = engine.carry_out(decision, self.actions)
             if outcome.effect == "error":
                 # The window, and with it the status line, is already gone.
