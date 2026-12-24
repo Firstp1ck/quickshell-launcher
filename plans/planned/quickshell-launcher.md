@@ -397,7 +397,7 @@ Same output, checked by the orchestrator: 788 queries over all modes and three s
 
 Gates on `dce73f6`, run by the orchestrator: 341 Python tests, 180 interface tests, lint, two runs of the 28 live tests, all passed; no process left behind.
 
-Result, baseline → final, medians of `base-1.json` and `final-3.json`; the pair `base-2.json` and `final-4.json` agrees within 4 % on every row. All rows are marked as lower in both pairs, except the calculator from the key, which is unmarked.
+Result, baseline → final, medians of `base-1.json` and `final-3.json`; the pair `base-2.json` and `final-4.json` agrees within 5 % on every row. All rows are marked as lower in both pairs, except the calculator from the key, which is unmarked.
 
 | Measure | n | Baseline | Final | Factor |
 | --- | --- | --- | --- | --- |
