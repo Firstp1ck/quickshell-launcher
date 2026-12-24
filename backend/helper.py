@@ -1,10 +1,11 @@
 """The long-lived process behind the launcher window; docs/protocol.md is its contract.
 
-Threads: "input" reads lines from the first moment, "requests" starts the helper and dispatches them, "query" searches, "actions" activates
-rows, and each kind of background job has its own, so a slow job never delays typing. "input"
-never waits for another thread and the main thread only waits for the end, so neither can be
-held up by a QML that stopped reading. `Helper.lock` guards the session and the engine's
-per-opening state, and events that depend on them are sent while holding it.
+Threads: "input" reads lines from the first moment, "requests" starts the helper and dispatches
+them, "query" searches, "actions" activates rows, and each kind of background job has its own, so a
+slow job never delays typing. "input" never waits for another thread and the main thread only waits
+for the end, so neither can be held up by a start that waits or a QML that stopped reading.
+`Helper.lock` guards the session and the engine's per-opening state, and events that depend on them
+are sent while holding it.
 """
 
 from dataclasses import dataclass, replace
