@@ -1,0 +1,11 @@
+[Icon Theme]
+Name=Hicolor
+Comment=The theme every icon lookup ends in
+Directories=scalable/apps
+
+[scalable/apps]
+Size=32
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Applications
