@@ -25,7 +25,7 @@ def web_search_command(query):
 
 
 def open_path_command(path):
-    return ["dolphin" if Path(path).is_dir() else "xdg-open", path]
+    return ["dolphin" if os.path.isdir(path) else "xdg-open", path]
 
 
 def open_repository_command(path):

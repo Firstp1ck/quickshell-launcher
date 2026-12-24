@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unittest
 from unittest import mock
 
 from backend import engine
@@ -314,6 +316,36 @@ class FileTests(EngineTestCase):
             (old.as_uri(), "2026-01-01T00:00:00Z"), (both.as_uri(), "2026-01-02T00:00:00Z"),
             ((self.home / "gone").as_uri(), "2026-01-04T00:00:00Z"), ("https://example.org/", "2026-01-05T00:00:00Z")])
         self.assertEqual(engine.recent_paths(), [str(new), str(both), str(old)])
+
+    def test_recent_files_are_read_from_the_uris_of_local_files(self):
+        plain, spaced, odd = self.touch("plain"), self.touch("50% ü#?.txt"), self.home / os.fsdecode(b"caf\xe9")
+        odd.touch()
+        here = f"{self.home}/plain"
+        cases = ((f"file://{here}", plain), (f"file://localhost{here}", plain), (f"FILE://{here}", plain),
+                 (f"file://{socket.gethostname()}{here}", plain), (f"file:{here}", plain),
+                 (spaced.as_uri(), spaced), (odd.as_uri(), odd),
+                 (f"file://elsewhere.invalid{here}", None), (f"https://localhost{here}", None), (here, None),
+                 ("file:plain", None), ("file://", None), ("file://[", None), (f"file://{here}%00", None))
+        # Python 3.12 does not have the method.
+        with mock.patch.object(Path, "from_uri", create=True, side_effect=AttributeError("from_uri")):
+            for uri, path in cases:
+                with self.subTest(uri):
+                    # The last entry proves that a refused one does not end the reading.
+                    recent_files(self.data / "recently-used.xbel", [
+                        (uri, "2026-01-02T00:00:00Z"), (self.home.as_uri(), "2026-01-01T00:00:00Z")])
+                    self.assertEqual(engine.recent_paths(), [*([str(path)] if path else []), str(self.home)])
+
+    @unittest.skipIf(os.geteuid() == 0, "nothing is unreadable for root")
+    def test_paths_in_an_unreadable_directory_are_left_out(self):
+        hidden, report = self.touch("closed/report"), self.touch("report")
+        for path in (hidden, report):
+            engine.record_path_use(path)
+        file_index(self.cache, [hidden, report], [self.home])
+        hidden.parent.chmod(0)
+        self.addCleanup(hidden.parent.chmod, 0o700)
+        self.assertEqual(engine.recent_paths(), [str(report)])
+        self.assertEqual(engine.file_results("report", existing=True), [str(report)])
+        self.assertEqual(engine.path_suggestion(str(hidden)).title, "File: report")
 
     def test_recent_paths_stop_at_one_hundred(self):
         paths = [self.touch(f"many/{number:03}") for number in range(130)]

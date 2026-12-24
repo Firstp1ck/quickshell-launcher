@@ -20,6 +20,7 @@ import re
 import secrets
 import selectors
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -28,6 +29,7 @@ import tempfile
 import time
 import threading
 from urllib.error import URLError
+from urllib.parse import unquote_to_bytes, urlsplit
 from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
@@ -711,7 +713,7 @@ def file_results(query, cancelled=None, existing=False):
     # others or not find it at all, and Enter after Tab would open another one.
     if absolute_path_string(query) and (query in paths or index_contains(query, cancelled)):
         paths = [query, *(path for path in paths if path != query)]
-    return list(islice((path for path in paths if not existing or Path(path).exists()), 20))
+    return list(islice((path for path in paths if not existing or os.path.exists(path)), 20))
 
 
 UNIT_TARGETS = {
@@ -826,6 +828,14 @@ def record_path_use(path):
         write_json(paths.path_history, history)
 
 
+def path_from_uri(uri):
+    """Return the absolute local path of a file: URI, or raise ValueError; Path.from_uri needs Python 3.13."""
+    scheme, host, path = urlsplit(uri)[:3]
+    if scheme != "file" or host not in ("", "localhost", socket.gethostname()) or not path.startswith("/"):
+        raise ValueError(f"Not the URI of a local file: {uri!r}")
+    return str(Path(os.fsdecode(unquote_to_bytes(path))))
+
+
 def recent_paths():
     paths = resolve_paths()
     history = timestamp_history(paths.path_history)
@@ -833,7 +843,7 @@ def recent_paths():
         document = ET.parse(paths.desktop_recents)
         for bookmark in document.getroot().findall("bookmark"):
             try:
-                path = str(Path.from_uri(bookmark.attrib["href"]))
+                path = path_from_uri(bookmark.attrib["href"])
                 stamp = next(bookmark.attrib[key] for key in ("visited", "modified", "added") if bookmark.attrib.get(key))
                 used_at = int(datetime.fromisoformat(stamp).timestamp() * 1_000_000_000)
                 history[path] = max(history.get(path, 0), used_at)
@@ -841,12 +851,14 @@ def recent_paths():
                 continue
     except (OSError, ET.ParseError):
         pass
+    # Not Path.exists(), here and for the other paths of the user: before Python 3.14 it raises an error, instead of
+    # answering no, for a path inside a directory that cannot be read.
     return [path for path, _ in sorted(history.items(), key=lambda item: item[1], reverse=True)
-            if Path(path).is_absolute() and Path(path).exists()][:100]
+            if Path(path).is_absolute() and os.path.exists(path)][:100]
 
 
 def path_suggestion(path):
-    directory = Path(path).is_dir()
+    directory = os.path.isdir(path)
     return Suggestion("path", ("Directory: " if directory else "File: ") + Path(path.rstrip("/")).name,
                       path, path, path)
 
@@ -1497,14 +1509,14 @@ def perform(suggestion, actions):
     elif suggestion.kind == "app":
         actions.start_application(suggestion.value)
     elif suggestion.kind == "path":
-        if not Path(suggestion.value).exists():
+        if not os.path.exists(suggestion.value):
             raise PathGone("This path no longer exists and is no longer suggested")
         actions.open_path(suggestion.value)
     elif suggestion.kind == "web":
         actions.web_search(suggestion.value)
     elif suggestion.kind == "repo":
         path = Path(suggestion.value)
-        if not path.is_dir() or not (path / ".git").exists():
+        if not os.path.isdir(path) or not os.path.exists(path / ".git"):
             raise ValueError("This repository no longer exists; reopen to refresh")
         actions.open_repository(suggestion.value)
     elif suggestion.kind == "action":
