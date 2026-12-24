@@ -1,6 +1,6 @@
 # Development guide
 
-This guide is for people who change the launcher. To use it, start with the [README](README.md).
+This guide is for contributors who change the launcher. To use it, start with the [README](README.md) or the [technical reference](TECHNICAL.md).
 
 The launcher has two processes. The Quickshell interface draws the window and handles the keys, and a long-lived Python helper searches and runs actions. There is no build step.
 
@@ -8,15 +8,15 @@ The launcher has two processes. The Quickshell interface draws the window and ha
 
 | Path | Content |
 | --- | --- |
-| `bin/quickshell-launcher` | The command: starts, stops and calls the one running instance |
+| `bin/quickshell-launcher` | The command that starts, stops and calls the one running instance |
 | `quickshell/launcher/` | The interface. `shell.qml` holds the layer-shell window and the IPC calls, `App.qml` the behavior |
-| `backend/` | The helper. `helper.py` serves the protocol, `engine.py` searches and calculates, `actions.py` starts programs, `paths.py` names every file |
+| `backend/` | The helper. `helper.py` serves the protocol, `engine.py` searches and calculates, `actions.py` starts programs, `quick_actions.py` resolves desktop actions, `apps.py` handles desktop entries, `hostenv.py` restores the desktop environment, `paths.py` names every file |
 | `bench/` | The benchmark harness |
-| `packaging/` | The AppImage: `build-appimage.sh` builds it, `AppRun`, `serve.sh` and `install.py` run in it, `smoke.py` tests it |
+| `packaging/` | The AppImage. `build-appimage.sh` builds it, `AppRun`, `serve.sh` and `install.py` run in it, `smoke.py` and `verify-clean-runtime.sh` test it, `THIRD_PARTY.md` documents bundled licenses |
 | `scripts/release.sh`, `releases/` | The start of a release and the release notes, described in [RELEASING.md](RELEASING.md) |
-| `tests/` | Python tests, `tests/qml/` for the interface, `tests/nested/` for a real Hyprland, `tests/support/` for shared helpers |
+| `tests/` | Python tests, `tests/qml/` for the interface, `tests/nested/` for a real Hyprland, `tests/support/` for shared helpers, `tests/render_views.py` for offscreen UI renders |
 | `hypr/launcher.lua` | The optional Hyprland configuration, described in [docs/integration.md](docs/integration.md) |
-| `docs/` | The protocol, the integration guide and the list of user workflows to check by hand |
+| `docs/` | The protocol, the integration guide, offscreen renders in `docs/images/` and the list of user workflows to check by hand |
 
 ## Protocol
 
@@ -24,22 +24,26 @@ The interface starts the helper and exchanges one JSON object per line with it o
 
 ## Checks
 
-Every step is a command of `./dev.sh`.
+Every step is a command of `./dev.sh`. The script looks for `qmllint` and `qmltestrunner` of Qt 6 in `/usr/lib/qt6/bin` first, then in `PATH`, so Qt 5 tools on `PATH` do not take precedence.
 
 | Command | What it does | What it needs |
 | --- | --- | --- |
-| `lint` | Checks the QML files, the shell scripts and the Python syntax | `qmllint` of Qt 6, `shellcheck` |
-| `test` | Runs all Python tests except the nested ones | The packages the launcher needs, see the README; `lua` for the test of the Hyprland snippet, which is skipped without it |
+| `lint` | Checks the QML files, the shell scripts and the Python syntax | Both `qmllint` of Qt 6 and `shellcheck`. Skipped as a whole when either is missing |
+| `test` | Runs all Python tests except the nested ones | `bash`, Python 3.12+ with PyGObject, `fzf` 0.68.0+ and `fd` or `fdfind`. Fails without them and never ends with status 77. Tests that need `qalc`, `lua`, `qs` or `/usr/share/applications/btop.desktop` skip individually when missing |
 | `qml-test` | Tests the interface without a window | `qmltestrunner` of Qt 6 |
-| `render <folder>` | Draws the interface in every state to PNG files | Qt 6 |
+| `render <folder>` | Draws the interface in every state to PNG files | `qmltestrunner` of Qt 6 |
 | `nested-smoke` | Checks that the nested session itself works | The tools of the nested session |
-| `nested-live` | Tests the running launcher in nested sessions | The same, `fd` and `fzf` |
-| `check` | Runs `lint`, `test`, `qml-test`, `nested-smoke` and `nested-live`, and stops at the first failure | All of the above |
-| `bench` | Measures times and memory. Not part of `check` | See [Benchmark](#benchmark) |
+| `nested-live` | Tests the running launcher in nested sessions. `LAUNCHER_EVIDENCE=<folder>` saves their screenshots | The tools of the nested session, `fd` or `fdfind`, and `fzf` |
+| `check [--allow-skips]` | Runs `lint`, `test`, `qml-test`, `nested-smoke` and `nested-live`, stopping at the first failure | All of the above |
+| `bench` | Measures times and memory. Not part of `check` | `fd` or `fdfind`, `fzf`, `qalc`, and nested session tools for the window level. See [Benchmark](#benchmark) |
 
-A step whose tools are missing prints `skipped: missing …` and ends with status 77. `check` counts that as a failure, unless you pass `--allow-skips`.
+A step that skips because its tools are missing prints `skipped: missing …` and ends with status 77. `check` counts a skipped step as a failure unless you pass `--allow-skips`.
 
 To run one Python test module, use `python3 -B -m unittest tests.test_protocol`.
+
+Do not keep the checkout below a directory named `tmp` or another name excluded by `REPO_EXCLUDES` in `backend/engine.py`. Repository scan tests in `tests/test_engine.py`, `tests/test_helper.py` and `tests/nested/test_live.py` skip there, and `tests/test_bench.py` with `qalc` installed and `./dev.sh bench` fail because they create temporary repositories inside the checkout and expect the scan to find them.
+
+The screenshots under `docs/images/` are offscreen renders produced by `./dev.sh render` from fictional protocol fixtures in `tests/fixtures/protocol/`.
 
 ## Nested session
 
@@ -95,11 +99,11 @@ The AppImage has another path every time it is mounted, but Quickshell finds a r
 ./dev.sh bench compare /tmp/before.json /tmp/after.json
 ```
 
-The harness generates its data with a fixed seed: 760,000 paths, 1,000 clipboard entries, 146 repositories and 176 applications. Your own files are not read, except that the Flatpak applications installed on the computer are listed as well. Actions are recorded and never run. The generated data is removed at the end, also after a failure, and only the JSON file with the results stays. Without `--out` that file goes to the temporary directory.
+The harness generates its data with a fixed seed: 760,000 paths, 1,000 clipboard entries, 146 repositories and 176 applications. Your own files are not read, except that the Flatpak applications installed on the computer are listed as well. Actions are recorded and never run. Generated data and the default JSON report go below `TMPDIR`, except the generated repositories are created in a temporary folder inside the checkout so the repository scan does not skip `tmp`. All generated data is removed at the end, also after a failure, and only the JSON file with the results stays.
 
 A quick run takes about a minute and is good for checking that the harness works. Use full runs for comparisons.
 
-The helper level needs only the packages of the launcher. The window level needs the tools of the nested session too. Without them the helper is still measured, and the run ends with status 77.
+The helper level needs Python with PyGObject, `fd` or `fdfind`, `fzf` 0.68.0+ and `qalc`, and skips with status 77 when `fd`, `fzf` or `qalc` is missing. The window level needs the tools of the nested session too. Without them the helper is still measured, and the run ends with status 77.
 
 ### What is measured
 
@@ -118,6 +122,6 @@ The helper level needs only the packages of the launcher. The window level needs
 
 ### What the numbers mean
 
-Use them to compare two commits on the same computer, with this harness and with little else running. They do not say how fast the launcher is on your desktop: the nested session renders in software and has no real display, and the data is generated.
+Use them to compare two commits on the same computer, with this harness and with little else running. They do not say how fast the launcher is on your desktop. The nested session renders in software and has no real display, and the data is generated.
 
 `compare` marks a change only if both runs have at least five values, each median lies outside the 10th to 90th percentile of the other run, and the medians differ by at least 10 %. Everything unmarked can be noise. A mark can still come from other load on the computer, so repeat both runs before you rely on a small one. The report shows the load before and after the run.
