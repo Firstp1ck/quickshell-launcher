@@ -1,0 +1,74 @@
+name: AppImage
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to publish from main
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: appimage-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the release tag matches the version and main
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version=$(python3 -B -c 'from backend.version import __version__; print(__version__)')
+          test "$RELEASE_TAG" = "v$version"
+          test -s "releases/$RELEASE_TAG.md"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
+      - name: Build the AppImage and run the source tests
+        run: |
+          mkdir -p build/dist
+          docker run --rm --memory=8g --memory-swap=8g --cpus=4 --pids-limit=1024 -e RUN_TESTS=1 -e BUILD_JOBS=4 \
+            -v "$PWD:/repo:ro" -v "$PWD/build:/build" ubuntu:24.04 \
+            bash /repo/packaging/build-appimage.sh /build/dist
+      - name: Verify in a clean container without the bundled programs
+        # Mounting the AppImage needs FUSE. This container gets the rights for it and no credentials.
+        run: |
+          appimages=(build/dist/*.AppImage)
+          test "${#appimages[@]}" -eq 1
+          docker run --rm --memory=3g --memory-swap=3g --cpus=2 --pids-limit=512 \
+            --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+            -v "$PWD/build/dist:/artifacts:ro" -v "$PWD:/repo:ro" ubuntu:24.04 \
+            bash /repo/packaging/verify-clean-runtime.sh "/artifacts/${appimages[0]##*/}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quickshell-launcher-x86_64
+          path: build/dist/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Download the verified build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --name quickshell-launcher-x86_64 --dir dist
+      - name: Publish the AppImage with its sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: bash packaging/publish-release.sh "$RELEASE_TAG" dist

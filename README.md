@@ -4,7 +4,7 @@ A keyboard-driven launcher for Hyprland. It starts applications, finds files, cl
 
 ## Quick start
 
-You need a running Hyprland session and the [required packages](#requirements). There is nothing to install: the launcher runs from the checkout. From its root directory:
+You need a running Hyprland session. To use the launcher without a checkout and without its packages, [install the AppImage](#install-the-appimage). To run it from a checkout, you need the [required packages](#requirements) and nothing to install. From the root directory of the checkout:
 
 ```bash
 bin/quickshell-launcher toggle
@@ -19,6 +19,30 @@ bin/quickshell-launcher stop
 ```
 
 To put the launcher on a key, next to Wofi or in its place, follow [Use the launcher in Hyprland](docs/integration.md). That guide also covers the way back.
+
+## Install the AppImage
+
+The AppImage is one file for x86-64 Linux with glibc 2.39 or newer. It contains Quickshell, Qt, Python, `fzf`, `fd`, `qalc`, `wl-copy` and the interface font. Your computer provides the Wayland session, the OpenGL drivers, `bash` and `util-linux`, and the programs that the launcher only starts, such as `xdg-open` and your terminal.
+
+Download `Quickshell_Launcher-0.1.0-x86_64.AppImage` and its `.sha256` file from the releases. In the download folder, run:
+
+```bash
+sha256sum -c Quickshell_Launcher-0.1.0-x86_64.AppImage.sha256
+chmod +x Quickshell_Launcher-0.1.0-x86_64.AppImage
+./Quickshell_Launcher-0.1.0-x86_64.AppImage --install
+~/.local/bin/quickshell-launcher toggle
+```
+
+`--install` unpacks the launcher for your user, without `sudo`, and adds the command `~/.local/bin/quickshell-launcher`. That command opens the launcher faster than the AppImage file, so use it for the key. Run `--install` of a newer AppImage to update, and `quickshell-launcher --uninstall` to remove the launcher. Your histories, caches and settings stay.
+
+The AppImage also works without the installation and takes the same [commands](#commands). If it reports a problem with FUSE, run it once with `--appimage-extract-and-run --install`.
+
+To open the launcher with a key, add these lines to your `hyprland.lua`, with a combination that is free. Hyprland then also starts the launcher at login:
+
+```lua
+QUICKSHELL_LAUNCHER = { repository = os.getenv("HOME") .. "/.local", keys = "SUPER + SPACE" }
+dofile(os.getenv("HOME") .. "/.local/share/quickshell-launcher/app/usr/share/quickshell-launcher/hypr/launcher.lua")
+```
 
 ## What it does
 
@@ -41,10 +65,12 @@ Enter or a click runs the selected entry, Tab completes, and Escape goes back or
 
 ## Requirements
 
+The AppImage brings Quickshell, Python, `fzf`, `fd`, `qalc` and `wl-copy`. A checkout needs all of these.
+
 Always needed:
 
 - Hyprland, or another Wayland compositor with layer-shell support. Only Hyprland is tested.
-- Quickshell 0.3 with its `qs` command. Tested with 0.3.2.
+- Quickshell 0.3 with its `qs` command, on Qt 6.9 or newer. Tested with 0.3.2 and Qt 6.12.
 - Python 3 with PyGObject.
 - `fzf` for every search.
 

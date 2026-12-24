@@ -12,6 +12,8 @@ The launcher has two processes. The Quickshell interface draws the window and ha
 | `quickshell/launcher/` | The interface. `shell.qml` holds the layer-shell window and the IPC calls, `App.qml` the behavior |
 | `backend/` | The helper. `helper.py` serves the protocol, `engine.py` searches and calculates, `actions.py` starts programs, `paths.py` names every file |
 | `bench/` | The benchmark harness |
+| `packaging/` | The AppImage: `build-appimage.sh` builds it, `AppRun`, `serve.sh` and `install.py` run in it, `smoke.py` tests it |
+| `scripts/release.sh`, `releases/` | The start of a release and the release notes, described in [RELEASING.md](RELEASING.md) |
 | `tests/` | Python tests, `tests/qml/` for the interface, `tests/nested/` for a real Hyprland, `tests/support/` for shared helpers |
 | `hypr/launcher.lua` | The optional Hyprland configuration, described in [docs/integration.md](docs/integration.md) |
 | `docs/` | The protocol, the integration guide and the list of user workflows to check by hand |
@@ -76,6 +78,14 @@ Two things cannot be tested there. No pointer device exists, so hovering, clicki
 Environment variables replace the parts that would change your system or need a network. `LAUNCHER_ACTIONS=record:<file>` writes down every action instead of running it, `LAUNCHER_OFFLINE=1` makes downloads fail, and `LAUNCHER_TRACE=<file>` records times without any query text. The [protocol](docs/protocol.md#test-adapters) lists them all.
 
 Point `HOME` and the `XDG_*` directories at a temporary directory as well. The adapters alone do not keep the launcher away from your own histories and caches.
+
+## AppImage
+
+[RELEASING.md](RELEASING.md) describes how to build and test the AppImage on your computer and how to publish it.
+
+In the AppImage the launcher runs with bundled programs, and `packaging/AppRun` sets the variables they need. Programs that the launcher starts for the user must not get these. `backend/hostenv.py` restores the environment of the desktop, so start such programs only through `start_detached` or `launch_application`.
+
+The AppImage has another path every time it is mounted, but Quickshell finds a running instance by the path of its configuration. `packaging/serve.sh` therefore copies the interface and the helper to `$XDG_RUNTIME_DIR/quickshell-launcher-app` at every start and runs them from there.
 
 ## Benchmark
 
