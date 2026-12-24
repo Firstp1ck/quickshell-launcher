@@ -10,6 +10,13 @@ Status: executing. Orchestrator: Claude Fable 5.2. Created 2026-12-24.
 - The final review ended "not acceptable yet" over one point that the orchestrator declined (a launcher reopened within 0.2 s of a quick action); see the review record.
 - The decisions below, and the questions of the reviewers that the review record lists as answered without a change.
 
+2026-12-24, after the report: the user asked for the launcher to replace Wofi and for the MIT license. Both are done:
+
+- `LICENSE` is in the repository.
+- `~/.dotfiles` (branch `EndeavourOS_Hyprland`, commit `ccb5ffa9`, not pushed) loads `hypr/launcher.lua` from `sources_lua/keybindings.lua` with Super + Space, and binds Wofi to that key only if the file cannot be loaded. The Waybar menu button and its "drun" entry call `quickshell-launcher toggle`. Wofi's scripts, its dimming rule and its refresh at login are unchanged.
+- `hypr/launcher.lua` takes key and checkout from `QUICKSHELL_LAUNCHER`, so the checkout stays as committed.
+- Checked on the real desktop: `hyprctl configerrors` is empty, Super + Space has one binding, the launcher runs in the background, the data of the Wofi launcher was imported, `refresh-data` succeeded, and Waybar runs with the new command. Not checked: opening the window, which would have taken the focus from the user's work.
+
 ## Problem and result
 
 Super + Space opens a launcher whose frontend is GTK styled through Wofi CSS. It does not look like Waybar, Quickshell Music or Quickshell Calendar, and it pays a full process start on every press.
