@@ -10,12 +10,14 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from difflib import get_close_matches
 import fcntl
+import hashlib
 from itertools import islice
 import json
 import math
 import os
 from pathlib import Path
 import re
+import secrets
 import selectors
 import shutil
 import sqlite3
@@ -273,17 +275,24 @@ def arithmetic(expression, cancelled=None):
 
 
 def validate_rates(data):
+    """Return the rates of a cache as numbers, or raise; which currencies it holds besides EUR does not matter."""
     if not isinstance(data, dict) or not isinstance(data.get("rates"), dict):
         raise ValueError("Invalid exchange-rate data")
     if date.fromisoformat(data["date"]) > date.today():
         raise ValueError("Exchange-rate date is in the future")
     rates = {code: Decimal(value) for code, value in data["rates"].items()}
-    if rates.get("EUR") != 1 or "CHF" not in rates:
+    if rates.get("EUR") != 1:
         raise ValueError("Incomplete exchange-rate data")
     if any(not re.fullmatch(r"[A-Z]{3}", code) or not value.is_finite() or value <= 0
            for code, value in rates.items()):
         raise ValueError("Invalid exchange-rate data")
     return rates
+
+
+def validate_download(data):
+    """Refuse an answer that is cut short, before it replaces a good cache."""
+    if "CHF" not in validate_rates(data):
+        raise ValueError("Incomplete exchange-rate data")
 
 
 def read_rate_cache():
@@ -344,7 +353,7 @@ def exchange_rates(*, force=False):
             data = {"date": raw["date"], "fetched_at": time.time(), "source": "Currency API",
                     "rates": {code.upper(): str(value) for code, value in raw["eur"].items()
                               if code.upper() in CURRENCIES}}
-            validate_rates(data)
+            validate_download(data)
             break
         except (OSError, ValueError, KeyError, TypeError, InvalidOperation):
             data = None
@@ -358,7 +367,7 @@ def exchange_rates(*, force=False):
             data = {"date": observation.attrib["time"], "fetched_at": time.time(), "source": "ECB",
                     "rates": {"EUR": "1", **{cube.attrib["currency"]: cube.attrib["rate"]
                                for cube in observation if "currency" in cube.attrib}}}
-            validate_rates(data)
+            validate_download(data)
         except (OSError, ValueError, KeyError, TypeError, StopIteration, ET.ParseError, InvalidOperation) as error:
             raise ValueError("Exchange rates unavailable; connect to the internet to refresh") from error
     write_json(resolve_paths().rate_cache, data)
@@ -561,12 +570,33 @@ def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
         stop_process(process)
 
 
+def index_contains(path, cancelled=None):
+    """Tell whether the index has an entry of exactly this path."""
+    entry = b"\0" + os.fsencode(path) + b"\0"
+    with resolve_paths().file_index.open("rb") as index:
+        rest = b"\0"
+        # In blocks, because a search through the whole index at once would hold up the other threads.
+        while (block := index.read(1024 * 1024)) and not (cancelled and cancelled.is_set()):
+            block = rest + block
+            if entry in block:
+                return True
+            rest = block[1 - len(entry):]
+    return False
+
+
 def file_results(query, cancelled=None, existing=False):
-    """Return the best matches of the index; with `existing`, only those that are still on the disk."""
+    """Return the best matches of the index; with `existing`, only those that are still on the disk.
+
+    An indexed path that equals the query comes first.
+    """
     if not query.strip() or not index_is_current():
         return []
     # A deleted directory can leave many matches in a row, and live ones must still be found behind them.
-    paths = fuzzy_matches(query, path=resolve_paths().file_index, limit=1000 if existing else 20, cancelled=cancelled)
+    paths = fuzzy_matches(query.strip(), path=resolve_paths().file_index, limit=1000 if existing else 20, cancelled=cancelled)
+    # fzf reads spaces and some characters of a completed path as its syntax. It can rank the path behind
+    # others or not find it at all, and Enter after Tab would open another one.
+    if absolute_path_string(query) and (query in paths or index_contains(query, cancelled)):
+        paths = [query, *(path for path in paths if path != query)]
     return list(islice((path for path in paths if not existing or Path(path).exists()), 20))
 
 
@@ -723,6 +753,14 @@ def record_submenu_use(mode):
         write_json(paths.submenu_usage, usage)
 
 
+# Exists only in this process, so nobody could test guesses of the text against a digest that got out.
+CLIPBOARD_KEY = secrets.token_bytes(32)
+
+
+def clipboard_digest(contents):
+    return hashlib.blake2b(contents, key=CLIPBOARD_KEY, digest_size=32).hexdigest()
+
+
 def clipboard_connection():
     database = resolve_paths().clipboard_db
     if not database.is_file():
@@ -747,25 +785,27 @@ def clipboard_suggestions(query, cancelled=None):
         if not contents:
             continue
         try:
-            contents = contents.decode("utf-8")
+            text = contents.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        preview = " ".join(contents.split()).replace("\0", " ")
-        rows.append(Suggestion("clipboard", preview[:180] or "Whitespace", value=str(identifier)))
+        preview = " ".join(text.split()).replace("\0", " ")
+        rows.append(Suggestion("clipboard", preview[:180] or "Whitespace", value=f"{identifier} {clipboard_digest(contents)}"))
         search_texts.append(preview.replace("\0", " "))
     return filter_suggestions(rows, query, cancelled, search_texts) or [Suggestion("message", "No matching clipboard entries")]
 
 
-def clipboard_text(identifier):
+def clipboard_text(value):
+    """Return the text that a clipboard row was built from; `value` is the row's."""
+    identifier, digest = value.split()
     database = clipboard_connection()
     try:
         row = database.execute("SELECT CAST(contents AS BLOB) FROM c WHERE id = ?", (int(identifier),)).fetchone()
         if row is None:
             raise ValueError("This clipboard entry has expired; search again")
-        try:
-            return row[0].decode("utf-8")
-        except (UnicodeDecodeError, AttributeError) as error:
-            raise ValueError("This is not a text clipboard entry") from error
+        # SQLite gives the number of a deleted entry to a later one, and the tracker can replace its database.
+        if row[0] is None or clipboard_digest(row[0]) != digest:
+            raise ValueError("This clipboard entry has changed; search again")
+        return row[0].decode("utf-8")
     finally:
         database.close()
 
@@ -1070,7 +1110,7 @@ class SearchEngine:
             return [Suggestion("web", f"Search the web: {text}", value=text)] if text else [
                 Suggestion("message", "Type a web search", "Opens DuckDuckGo in your default browser")]
         if mode == "files":
-            rows = [path_suggestion(path) for path in (recent_paths() if not text else file_results(text, cancelled, self.check_paths))]
+            rows = [path_suggestion(path) for path in (recent_paths() if not text else file_results(query, cancelled, self.check_paths))]
             if not index_is_current():
                 rows.append(BUILDING_INDEX)
             elif not text and not rows:

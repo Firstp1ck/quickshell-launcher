@@ -46,7 +46,7 @@ Rectangle {
     property string placeholder: mainPlaceholder
     property string backLabel: ""
     property var stack: [] // the earlier {mode, text, placeholder, back}
-    property var notice: null // {text, tone} in place of the hint, until the mode changes
+    property var notice: null // {text, tone, passing} in place of the hint, until the mode or, if passing, the text changes
 
     property bool tracing: false
     property var unpainted: [] // {point, gen, stage} of the points that wait for a frame
@@ -171,7 +171,7 @@ Rectangle {
         activation = null
         if (effect.effect === "close") closeRequested()
         else if (effect.effect === "error") {
-            notice = {text: effect.message, tone: "error"}
+            notice = {text: effect.message, tone: "error", passing: true}
             // A path that is gone leaves the list, and another one takes its place.
             if (clicked) clickGuard.restart()
         } else if (effect.effect === "mode" && current) {
@@ -296,6 +296,8 @@ Rectangle {
             if (each.stage === 3) trace(each.point, each.point === "visible" ? generation : each.gen)
         }
     }
+
+    onTextChanged: if (notice?.passing) notice = null
 
     Connections {
         target: app.tracing ? app.Window.window : null

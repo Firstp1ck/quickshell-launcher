@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -670,6 +671,44 @@ class ActivationTests(QuietTestCase):
         self.assertEqual(self.intents(), [])
         self.assertFalse((self.state / "path-history.json").exists())
 
+    def test_a_completed_path_opens_and_not_its_neighbour(self):
+        exact, neighbour = (self.home / name for name in ("Rare budget  double-space", "Rare budget double-space"))
+        exact.mkdir()
+        neighbour.mkdir()
+        file_index(self.cache, [f"{neighbour}/", f"{exact}/"], [self.home])
+        helper = self.start()
+        helper.open()
+        row = index_of(helper.query("files", "Rare budget"), detail=f"{exact}/")
+        completed = helper.activate(row, "tab")
+        self.assertEqual(completed, {"effect": "text", "text": f"{exact}/"})
+        self.assertEqual([row["detail"] for row in helper.query("files", completed["text"])], [f"{exact}/", f"{neighbour}/"])
+        self.assertEqual(helper.activate(0), CLOSE)
+        self.assertEqual(self.intents()[0]["argv"], ["dolphin", f"{exact}/"])
+
+    def test_a_clipboard_entry_that_changed_is_not_copied(self):
+        clipboard = clipboard_database(self.home / ".clipboard.sqlite", ["first", "meeting at ten"])
+        helper = self.start()
+        helper.open()
+
+        def update():
+            with sqlite3.connect(clipboard) as tracker:
+                tracker.execute("UPDATE c SET contents = 'a password' WHERE id = 2")
+            tracker.close()
+
+        def replace_database():
+            clipboard.unlink()
+            clipboard_database(clipboard, ["another", "history"])
+        for change in (update, replace_database):
+            with self.subTest(change.__name__):
+                helper.query("clipboard")
+                change()
+                self.assertEqual(helper.activate(0), {"effect": "error", "message":
+                                                      "This clipboard entry has changed; search again"})
+        self.assertEqual(self.intents(), [])
+        helper.query("clipboard")
+        self.assertEqual(helper.activate(0), CLOSE)
+        self.assertEqual(self.intents()[0]["sha256"], hashlib.sha256(b"history").hexdigest())
+
     def test_quick_action_closes_first_and_runs_later(self):
         os.environ["LAUNCHER_TRACE"] = str(self.root / "trace.jsonl")
         helper = self.start()
@@ -746,6 +785,16 @@ class RateTests(QuietTestCase):
         row = helper.query("conversions", "10 CHF to EUR")[0]
         self.assertEqual((row["title"], row["detail"]),
                          ("EUR — Euro: 10.53 EUR", "10 CHF → EUR | Currency API 2026-01-02 | offline cache"))
+
+    def test_a_cache_without_francs_still_converts_offline(self):
+        self.store_rates(engine.CURRENCIES - {"CHF"})
+        helper = self.start()
+        helper.open()
+        helper.wait(event="status", **OFFLINE)
+        row, = helper.query("conversions", "10 GBP to EUR")
+        self.assertEqual((row["kind"], row["title"], row["detail"]),
+                         ("copy", "EUR — Euro: 12.50 EUR", "10 GBP → EUR | Currency API 2026-01-02 | offline cache"))
+        self.assertEqual([row["kind"] for row in helper.query("conversions", "10 GBP to CHF")], ["refresh"])
 
     def test_failed_download_without_a_cache_is_an_error(self):
         (self.cache / "exchange-rates.json").unlink()

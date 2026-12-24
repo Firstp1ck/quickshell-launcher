@@ -823,6 +823,41 @@ TestCase {
         enter("files")
         compare(status().text, "Enter opens/copies · Tab completes · Esc goes back")
     }
+    function test_the_error_of_an_activation_ends_with_the_text_data() {
+        return [{tag: "typing", change: () => keyClick("a")}, {tag: "deleting", change: () => keyClick(Qt.Key_Backspace)},
+                {tag: "pasting", change: () => field().text = "one\ntwo"},
+                {tag: "completing", change: () => { keyClick(Qt.Key_Tab); effect("text", {text: "/home/robin/a"}) }}]
+    }
+    function test_the_error_of_an_activation_ends_with_the_text(data) {
+        start()
+        enter("files", paths, "report")
+        const hint = status().text
+        keyClick(Qt.Key_Return)
+        effect("error", {message: "gone"})
+        app.receive({event: "changed", modes: ["files"]})
+        rows(paths.slice(1))
+        compare(status().text, "gone")
+        keyClick(Qt.Key_Down)
+        compare(status().text, "gone")
+        data.change()
+        compare(status().text, hint)
+        rows(paths)
+        compare(status().text, hint)
+    }
+    function test_other_notices_outlive_the_text_data() {
+        return [{tag: "status", message: {event: "status", text: "Offline", tone: "warning"}, text: "Offline"},
+                {tag: "error", message: {event: "error", message: "Unknown request: x"}, text: "Unknown request: x"}]
+    }
+    function test_other_notices_outlive_the_text(data) {
+        start()
+        enter("files")
+        keyClick(Qt.Key_Return)
+        effect("error", {message: "gone"})
+        app.receive(data.message)
+        keyClick("a")
+        rows(paths)
+        compare(status().text, data.text)
+    }
     function test_changed_data() {
         return [{tag: "listed", modes: ["files", "convert:currency"], asks: true}, {tag: "prefix", modes: ["convert:"], asks: true},
                 {tag: "all", modes: ["*"], asks: true}, {tag: "other", modes: ["files", "convert:weight", "quick:"], asks: false},

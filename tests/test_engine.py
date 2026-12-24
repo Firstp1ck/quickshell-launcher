@@ -221,6 +221,59 @@ class FileTests(EngineTestCase):
         write_text(gone[0], "")
         self.assertIn(str(gone[0]), [row.value for row in self.rows("files", "report", search)])
 
+    def test_an_exact_path_comes_first(self):
+        folder = f"{self.home}/documents"
+        # Equal for fzf, which reads spaces as separators, and as short or shorter: they would all rank before it.
+        neighbours = [f"{folder}/Rare budget double-space", *(f"{folder}/Rare budget double-space{letter}"
+                                                               for letter in "abcdefghijklmnopqrstuvwxyz")]
+        exact = f"{folder}/Rare budget  double-space"
+        file_index(self.cache, [*neighbours, exact], [self.home])
+        ranked = engine.fuzzy_matches(exact, path=self.cache / "files.index")
+        self.assertNotIn(exact, ranked)
+        found = [row.value for row in self.rows("files", exact)]
+        self.assertEqual(found, [exact, *ranked[:19]])
+        # Listed once, also when the search has found it itself.
+        file_index(self.cache, [neighbours[0], exact], [self.home])
+        self.assertEqual([row.value for row in self.rows("files", exact)], [exact, neighbours[0]])
+
+    def test_an_exact_path_comes_first_whatever_its_name_means_to_fzf(self):
+        for name in ("a !report", "a | b", "'quoted", "end$", "back\\ slash", "line\nbreak", "space at the end ", "Ünïcode É"):
+            exact = str(self.home / name)
+            # The first, a middle and the last entry of the index.
+            for paths in ([exact, "/zebra"], ["/zebra", exact, "/lion"], ["/zebra", exact]):
+                with self.subTest(name=name, place=paths.index(exact)):
+                    file_index(self.cache, paths, [self.home])
+                    self.assertEqual([row.value for row in self.rows("files", exact)][:1], [exact])
+
+    def test_an_exact_path_across_the_blocks_of_a_large_index(self):
+        filler = [f"/zebra/{number:06}" + "x" * 100 for number in range(30_000)]
+        exact = str(self.home / "a !report")
+        for place in (0, 9_000, 9_100, 18_300, 30_000):
+            with self.subTest(place=place):
+                file_index(self.cache, [*filler[:place], exact, *filler[place:]], [self.home])
+                self.assertEqual([row.value for row in self.rows("files", exact)], [exact])
+
+    def test_a_typed_path_that_the_search_would_not_offer_is_not_added(self):
+        listed, missing = self.touch("a !report/file"), self.touch("b !report")
+        file_index(self.cache, [listed], [self.home])
+        # On the disk but not in the index, a part of an entry, and more than one entry.
+        for text in (str(missing), str(listed.parent), str(listed)[:-1], f"{listed} "):
+            with self.subTest(text=text):
+                self.assertNotIn(text, [row.value for row in self.rows("files", text)])
+        search = SearchEngine()
+        self.assertEqual([row.value for row in self.rows("files", str(listed), search)], [str(listed)])
+        listed.unlink()
+        self.assertEqual([row.value for row in self.rows("files", str(listed), search)], [str(listed)])
+        search.check_paths = True
+        self.assertEqual(self.rows("files", str(listed), search), [])
+
+    def test_only_an_absolute_path_reads_the_index_a_second_time(self):
+        file_index(self.cache, [self.home / "report"], [self.home])
+        for text, reads in (("report", 1), ("no match", 1), ("~/report", 1), (str(self.home / "report"), 1), ("/absent", 2)):
+            with self.subTest(text=text), mock.patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
+                self.rows("files", text)
+                self.assertEqual([call.args[0].name for call in opened.call_args_list].count("files.index"), reads)
+
     def test_titles_name_files_and_directories(self):
         report = self.touch("Documents/report.pdf")
         file_index(self.cache, [report, f"{report.parent}/"], [self.home])
@@ -460,6 +513,46 @@ class RateTests(EngineTestCase):
         self.assertEqual((row.value, row.detail), ("10.53 EUR", "10 CHF → EUR | Currency API 2026-01-02"))
         self.assertEqual(self.only("conversions", "10 CHF to EUR").value, "10.53 EUR")
 
+    def test_a_cache_without_francs_converts_the_other_currencies(self):
+        for missing, query, value in (("CHF", "10 GBP to EUR", "12.50 EUR"), ("USD", "10 CHF to EUR", "10.53 EUR")):
+            with self.subTest(missing=missing):
+                self.store_rates(engine.CURRENCIES - {missing})
+                search = SearchEngine()
+                search.refresh_rates()
+                for mode in ("conversions", "convert:currency"):
+                    row, = self.rows(mode, query, search)
+                    self.assertEqual((row.kind, row.value), ("copy", value))
+                    self.assertTrue(row.detail.endswith(" | offline cache"), row.detail)
+                    row, = self.rows(mode, f"10 GBP to {missing}", search)
+                    self.assertEqual((row.kind, row.completion), ("refresh", f"10 GBP to {missing}"))
+
+    def test_a_download_without_francs_does_not_replace_a_good_cache(self):
+        self.store_rates(fetched_at=0)
+        before = (self.cache / "exchange-rates.json").read_bytes()
+        cut_short = rate_source(self.root / "short.json", engine.CURRENCIES - {"CHF"})
+        os.environ["LAUNCHER_RATE_URLS"] = cut_short
+        self.assertEqual(engine.exchange_rates(force=True)[1], "offline cache")
+        self.assertEqual((self.cache / "exchange-rates.json").read_bytes(), before)
+        os.environ["LAUNCHER_RATE_URLS"] += " " + rate_source(self.root / "whole.json", engine.CURRENCIES)
+        self.assertIn("CHF", engine.exchange_rates(force=True)[0]["rates"])
+
+    def test_the_fallback_without_francs_is_refused(self):
+        source = ecb_source(self.root / "ecb.xml")
+        path = self.root / "ecb.xml"
+        path.write_text(path.read_text().replace('<Cube currency="CHF" rate="0.9"/>', ""))
+        os.environ["LAUNCHER_ECB_URL"] = source
+        with self.assertRaisesRegex(ValueError, "Exchange rates unavailable"):
+            engine.exchange_rates()
+        self.assertFalse((self.cache / "exchange-rates.json").exists())
+
+    def test_a_damaged_cache_is_not_used(self):
+        rates = rate_cache(engine.CURRENCIES)["rates"]
+        for changes in ({"date": "2999-01-01"}, {"rates": {**rates, "EUR": "2"}}, {"rates": {"CHF": "0.95"}},
+                        {"rates": {**rates, "USD": "0"}}, {"rates": {**rates, "usd": "1"}}, {"rates": []}):
+            with self.subTest(**{key: str(value)[:20] for key, value in changes.items()}):
+                self.store_rates(**changes)
+                self.assertIsNone(engine.read_rate_cache())
+
     def test_ecb_is_the_fallback_without_a_cache(self):
         os.environ["LAUNCHER_ECB_URL"] = ecb_source(self.root / "ecb.xml")
         data, status = engine.exchange_rates()
@@ -515,7 +608,8 @@ class ClipboardTests(EngineTestCase):
     def test_newest_first_with_duplicates_merged_and_binary_data_skipped(self):
         self.database("first", "second", b"\x89PNG\xff\xfe", "", "first", " \n\t ")
         rows = self.rows("clipboard")
-        self.assertEqual([(row.title, row.value) for row in rows], [("Whitespace", "6"), ("first", "5"), ("second", "2")])
+        self.assertEqual([row.title for row in rows], ["Whitespace", "first", "second"])
+        self.assertEqual([engine.clipboard_text(row.value) for row in rows], [" \n\t ", "first", "second"])
         self.assertEqual([row.title for row in self.rows("clipboard", "scnd")], ["second"])
         self.assertEqual([row.title for row in self.rows("clipboard", "zzz")], ["No matching clipboard entries"])
 
@@ -524,20 +618,44 @@ class ClipboardTests(EngineTestCase):
         row, = self.rows("clipboard")
         self.assertEqual(row.title, "a b c " + "x" * 174)
         found = self.only("clipboard", "needle")
-        self.assertEqual((found.kind, found.value), ("clipboard", "1"))
+        self.assertEqual(found, row)
 
     def test_text_is_returned_byte_for_byte(self):
         text = "  line one\r\nline two ü\0\n\n"
         self.database(text)
-        self.assertEqual(engine.clipboard_text("1"), text)
+        self.assertEqual(engine.clipboard_text(self.only("clipboard", "").value), text)
 
-    def test_missing_database_expired_entry_and_binary_entry(self):
+    def test_missing_database(self):
         self.assertEqual(self.only("clipboard", "").title, "Clipboard history unavailable")
-        self.database("one", b"\xff")
-        with self.assertRaisesRegex(ValueError, "This clipboard entry has expired; search again"):
-            engine.clipboard_text("7")
-        with self.assertRaisesRegex(ValueError, "not a text clipboard entry"):
-            engine.clipboard_text("2")
+
+    def test_only_the_listed_text_is_returned(self):
+        path = self.database("other", "meeting at ten")
+        value = self.rows("clipboard")[0].value
+        tracker = sqlite3.connect(path)
+        self.addCleanup(tracker.close)
+        # The last ones look the same in the list.
+        for contents in ("meeting at two", b"\xff", None, "", "meeting at ten ", "meeting  at ten"):
+            with self.subTest(contents=contents):
+                tracker.execute("UPDATE c SET contents = ? WHERE id = 2", (contents,))
+                tracker.commit()
+                with self.assertRaisesRegex(ValueError, "^This clipboard entry has changed; search again$"):
+                    engine.clipboard_text(value)
+        tracker.execute("UPDATE c SET contents = 'meeting at ten' WHERE id = 2")
+        tracker.commit()
+        self.assertEqual(engine.clipboard_text(value), "meeting at ten")
+        tracker.execute("DELETE FROM c WHERE id = 2")
+        tracker.commit()
+        with self.assertRaisesRegex(ValueError, "^This clipboard entry has expired; search again$"):
+            engine.clipboard_text(value)
+
+    def test_the_value_of_a_row_cannot_be_reproduced_by_another_process(self):
+        self.database("meeting at ten")
+        code = "from backend import engine; print(engine.clipboard_suggestions('')[0].value)"
+        other = subprocess.run([sys.executable, "-B", "-c", code], cwd=PROJECT, capture_output=True, text=True,
+                               timeout=30, check=True).stdout.strip()
+        value = self.only("clipboard", "").value
+        self.assertNotEqual(value, other)
+        self.assertNotIn("meeting", value)
 
     def test_database_is_read_only_unchanged_and_never_stale(self):
         path = self.database("one", wal=True)
@@ -549,8 +667,8 @@ class ClipboardTests(EngineTestCase):
         before = fingerprint()
         connect = sqlite3.connect
         with mock.patch.object(engine.sqlite3, "connect", side_effect=connect) as opened:
-            self.assertEqual([row.title for row in self.rows("clipboard")], ["one"])
-            engine.clipboard_text("1")
+            row = self.only("clipboard", "")
+            self.assertEqual(engine.clipboard_text(row.value), "one")
         self.assertEqual([call.args[0] for call in opened.call_args_list], [f"{path.as_uri()}?mode=ro"] * 2)
         self.assertEqual(fingerprint(), before)
         connection = engine.clipboard_connection()
@@ -708,10 +826,11 @@ class CarryOutTests(EngineTestCase):
 
     def test_actions_reach_the_adapter(self):
         clipboard_database(self.home / ".clipboard.sqlite", ["canary\nsecond line"])
+        clip = self.only("clipboard", "")
         repository = self.root / "repos/project"
         write_text(repository / ".git", "gitdir: /x")
         report = write_text(self.home / "report", "")
-        cases = ((Suggestion("copy", "", value="60"), "copy"), (Suggestion("clipboard", "", value="1"), "copy"),
+        cases = ((Suggestion("copy", "", value="60"), "copy"), (clip, "copy"),
                  (Suggestion("app", "", value="x.desktop"), "start-application"),
                  (Suggestion("path", "", value=str(report)), "open-path"),
                  (Suggestion("path", "", value=str(self.home)), "open-path"),
@@ -737,14 +856,17 @@ class CarryOutTests(EngineTestCase):
         self.assertEqual(intents[1]["argv"], [str(self.config / "waybar/scripts/power_action.sh"), "lock"])
 
     def test_vanished_targets_give_an_error_and_record_nothing(self):
-        clipboard_database(self.home / ".clipboard.sqlite", ["one"])
+        clipboard = clipboard_database(self.home / ".clipboard.sqlite", ["one"])
+        clip = self.only("clipboard", "")
+        clipboard.unlink()
+        clipboard_database(clipboard, [])
         plain = self.root / "repos/plain"
         plain.mkdir()
         for row, message in (
                 (Suggestion("path", "", value=str(self.home / "gone")), "This path no longer exists and is no longer suggested"),
                 (Suggestion("repo", "", value=str(self.home / "gone")), "This repository no longer exists; reopen to refresh"),
                 (Suggestion("repo", "", value=str(plain)), "This repository no longer exists; reopen to refresh"),
-                (Suggestion("clipboard", "", value="9"), "This clipboard entry has expired; search again")):
+                (clip, "This clipboard entry has expired; search again")):
             with self.subTest(message=message):
                 decision = self.activate(row)
                 self.assertEqual((decision.effect, decision.message), ("error", message))

@@ -136,6 +136,12 @@ class ImportTests(LauncherTestCase):
         self.source("exchange-rates.json").write_text(json.dumps(rate_cache(engine.CURRENCIES, fetched_at={})))
         self.assert_only_invalid("exchange-rates.json")
 
+    def test_rate_cache_without_francs_is_imported_like_the_launcher_reads_it(self):
+        self.wofi_files()
+        self.source("exchange-rates.json").write_text(json.dumps(rate_cache(engine.CURRENCIES - {"CHF"})))
+        self.assert_only_invalid()
+        self.assertNotIn("CHF", engine.read_rate_cache()["rates"])
+
     def test_unreadable_source_is_a_failure_and_imported_later(self):
         self.wofi_files()
         self.wofi_state.chmod(0)

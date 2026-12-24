@@ -34,6 +34,7 @@ BACKGROUND = bytes.fromhex("405060")  # tests/nested/hyprland.lua
 FILE_ICON, THEME_ICON = bytes.fromhex("e08a1b"), bytes.fromhex("1be08a")
 CANARY = "canary5d1e secret from the clipboard"
 HINT = "Enter launches/opens submenu · Tab completes · Esc closes"
+SUBMENU_HINT = "Enter opens/copies · Tab completes · Esc goes back"
 MENUS = ("files", "web", "conversions", "calculator", "clipboard", "repos", "quick-actions")
 
 
@@ -534,6 +535,23 @@ class UseTest(LiveTestCase):
         self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "sub/budget.txt")])
         self.wait_closed()
 
+    def test_a_completed_folder_opens_and_not_its_neighbour(self):
+        exact, neighbour = (self.documents / name for name in ("Rare budget  double-space", "Rare budget double-space"))
+        exact.mkdir()
+        neighbour.mkdir()
+        file_index(self.home / ".cache/quickshell-launcher", [f"{neighbour}/", f"{exact}/"], [self.documents])
+        self.open_launcher()
+        self.enter_menu("files")
+        self.assertEqual(self.type("Rare budget"), 2)
+        self.select(1, "Down")  # The shorter name comes first.
+        self.session.press("Tab")
+        self.assertEqual(self.settle("files", f"{exact}/"), 2)
+        self.assertEqual(self.snapshot()["selected"], 0)
+        self.evidence("files-completed")
+        self.session.press("Return")
+        self.assertEqual(self.wait_intents()[0]["argv"], ["dolphin", f"{exact}/"])
+        self.wait_closed()
+
     GONE = "This path no longer exists and is no longer suggested"
 
     def meet_a_deleted_file(self):
@@ -571,6 +589,19 @@ class UseTest(LiveTestCase):
         self.assertEqual(self.type(query[-1], query), 1)
         self.session.press("Return")
         self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "sub/old-report.txt")])
+
+    def test_the_error_of_a_deleted_file_ends_with_the_next_edit(self):
+        query = self.meet_a_deleted_file()
+        self.settle("files", query, after=self.generation, rows=1)
+        write_text(self.documents / "report.txt", "back")
+        self.session.press("BackSpace")
+        self.settle("files", query[:-1])
+        self.wait_status(SUBMENU_HINT)
+        self.assertEqual(self.type(query[-1], query), 2)
+        self.assertEqual(self.snapshot()["status"], SUBMENU_HINT)
+        self.evidence("files-restored")
+        self.session.press("Return")
+        self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "report.txt")])
 
     def test_repositories(self):
         root = self.repositories("one", "two")
