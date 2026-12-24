@@ -150,7 +150,7 @@ State: `open`, `built`, `verified`, `limited` (a named part has no automated or 
 | 50 | A helper that dies is restarted and reported in the status line; programs it started keep running and hold none of its pipes. | 1, 3 | QML: `test_helper_stops_and_starts`, `test_three_exits_in_a_row`, `test_helper_dies_during_an_activation`; live: `HelperLossTest` (four cases); helper: `IsolationTests` (five cases). | verified |
 | 51 | Clipboard previews are dropped when the launcher closes; no clipboard content is written to logs, traces or state. | 1 | helper: `PrivacyTests` (two cases), `test_one_line_per_message_without_any_text`; QML: `test_hide_empties_rows_and_text`; live: `test_clipboard_text_leaves_no_trace`. | verified |
 | 52 | The nested live session starts, drives and stops without touching the user's desktop and leaves no process behind. | 0 | `tests.nested.test_smoke` (2 tests) at `fe9003b`, re-run by the orchestrator; no `kwin_wayland --virtual` process and no session directory afterwards. The isolation check refuses to start when `/dev/input`, `/dev/uinput`, the system bus, X11 sockets or a foreign runtime directory are visible. | verified |
-| 53 | Trace points and a benchmark harness time cold start to first frame, warm toggle to first frame, and key to rendered rows per mode, repeatably, on generated data of real size. | 4 | | open |
+| 53 | Trace points and a benchmark harness time cold start to first frame, warm toggle to first frame, and key to rendered rows per mode, repeatably, on generated data of real size. | 4 | `bench/`, `./dev.sh bench` and `bench compare`; `tests/test_bench.py`; helper: `test_points_leave_nothing_without_a_trace`. Two full runs each on `5396ea3` and on `7cd2be4` without a marked difference within a pair (see the measured performance phase in the review record). Painting is measured in the software-rendered nested session, not on the real GPU. | verified |
 | 54 | The opt-in and the rollback are documented step by step, with a ready Hyprland snippet; no step was applied to `~/.dotfiles` by this work. | 4 | `docs/integration.md`, `hypr/launcher.lua`; `tests/test_snippet.py` loads the snippet in Lua with a stand-in for `hl` (three cases). By design no step ran on the real desktop: opting in and going back are the user's manual check. | limited |
 | 55 | `./dev.sh check` runs lint, backend tests, QML tests and the nested smoke test from a fresh clone. | 3, 4 | | open |
 | 56 | `README.md` and `DEVELOPMENT.md` describe use, layout, tests and known limits; `docs/gui-workflows.md` holds the workflow catalog. | 4, review | | open |
@@ -368,6 +368,53 @@ Outcome of the exploratory GUI review: INCOMPLETE. Three fresh rounds were the b
 Questions the reviewer raised, answered by the orchestrator without a change, for the user to overrule: a file name with a line break shows in the field without the break and with a cut-off title, while the opened path is exact (the field has one line); a missing clipboard database reads "copy some text first" (as in round 2); a loose quick-action query such as `mute` also lists Restart and Shut down below the two mute rows (all actions are searchable by design and `fzf` matches loosely; power actions run at one press, which is among the decisions for the user).
 
 Blocked or not run, as before: everything with the pointer, input methods, real effects, a real provider.
+
+### Measured performance phase (`performance-boost`): Gemini Neon, high, on `5396ea3`
+
+Method. `./dev.sh bench --out <file>` runs alone on the host (about 166 s) on generated data of real size: 760,000 indexed paths, 1,000 clipboard entries, 146 repositories, 176 applications. It measures the helper per query (first query after a start as cold, repeated in one process as warm), the window from the toggle to the painted frame (without an instance as cold, with a resident one as warm), and each mode from the key to its rows on screen. `./dev.sh bench compare <a> <b>` marks a change only when both runs hold at least five values, the medians differ by at least 10 % and each median lies outside the 10 to 90 percentile range of the other run. Files: `/mnt/SSD_NVME_4TB/Development/quickshell-launcher-bench/` with `base-1.json` and `base-2.json` (on `5396ea3`), `final-1.json` and `final-2.json` (on `7cd2be4`), and Neon's run after each of its changes in `neon/`. The two baseline runs show no marked difference between each other, nor do the two final runs.
+
+Outputs that had to stay the same: the rows of every mode (kind, title, detail, value, completion, icon), effects, the protocol, freshness of clipboard and rates, cancellation and deadlines, what reaches files and traces, and every deliberate delay.
+
+Kept, each measured on its own by Neon and again by the orchestrator on the integrated tree:
+
+| Commit | Change | Rule that keeps the output the same |
+| --- | --- | --- |
+| `133286c` | `fzf` returns only the number of a matching row (`--accept-nth`) and no longer the row itself; the count of index entries reads 64 KiB blocks. | The rows are looked up by number in the list that was sent. |
+| `fdf90ec` | The clipboard entries of one opening are read once and searched from memory; previews are built only for rows that are shown. | The list is reused only while the database file, its `-wal` and its `-shm` are unchanged (resolved path; per file its device, inode, size, modification time and the header bytes in which SQLite counts its commits); it is dropped at `open` and `close`, and a cancelled query stores nothing. |
+| `e30b77b` | One `qalc` process answers all unit conversions of a list instead of one process per target unit; the calculator starts `qalc` without loading units it does not use. | Each expression is followed by a marker line, so a failing expression fails alone; results are compared on 788 queries (below). |
+| `de62709` | A list of currencies validates the rate table once, not once per currency. | The same check, on the same table. |
+| `9474be0` | The repository list resolves the home folder and compiles its pattern once per list. | No change of input or order. |
+| `38b488c` | The result list keeps its row items and refills them instead of rebuilding them for every answer; the views share one theme object. | Every field of a row is bound to the current rows; the test `test_reused_delegates_update_all_row_fields` covers a refill with other kinds. |
+| `7cd2be4` | Orchestrator: the batch for `qalc` goes over its input (`-f -`) instead of through a file in a temporary folder, and a failed process counts as a failure. | Neon's version wrote the typed expression to a file, against the rule that typed text reaches no file. The output of `qalc` is byte for byte the same either way. |
+
+Dropped. Neon's merge of two `qs ipc` calls in the wrapper (cold start −2.1 %, inside the spread). Neon's lazy imports (`ea0c164`: helper start 78.8 → 66.9 ms, helper memory −3 MiB): the orchestrator left it out, because the helper starts once per login, the cold opening of the window did not get faster beyond the spread, and the change hides the imports of two modules behind a module-level `__getattr__`.
+
+Same output, checked by the orchestrator: 788 queries over all modes and three states of the rate cache (complete, without CHF and USD, none), with repeated clipboard queries, give the same rows on `5396ea3` and on the candidate, field by field (about 14,000 rows, no difference). Neon changed no existing test and no fixture. Scope check of its branch: no path outside the brief, nothing uncommitted.
+
+Gates on `7cd2be4`, run by the orchestrator: 328 Python tests, 179 interface tests, lint, two runs of the 28 live tests, all passed; no process left behind. One Qt warning appears in an interface test that passes (`DelegateModel::cancel: index out range` in `test_changed_keeps_the_position`); it is with the reviewer.
+
+Result, baseline → final, medians of the first pair of runs; the second pair gives the same picture. Marked as lower in both pairs:
+
+| Measure | n | Baseline | Final | Factor |
+| --- | --- | --- | --- | --- |
+| Clipboard search `meeting`, helper, cold | 15 | 173.4 ms | 35.0 ms | 4.9× |
+| Clipboard search `meeting`, helper, warm | 30 | 172.6 ms | 15.8 ms | 11× |
+| Clipboard list without text, helper, cold | 15 | 29.3 ms | 15.3 ms | 1.9× |
+| Clipboard list without text, helper, warm | 30 | 28.8 ms | 0.62 ms | 46× |
+| Clipboard, key to rows on screen | 20 | 279.8 ms | 125.4 ms | 2.2× |
+| Unit conversion `10 kg`, helper, cold and warm | 15, 30 | 167.6 ms | 24.9 ms | 6.7× |
+| Unit conversion, key to rows on screen | 20 | 269.1 ms | 134.9 ms | 2.0× |
+| Currency list `10 CHF`, helper, cold and warm | 15, 30 | 10.6 ms | 0.48 ms | 22× |
+| Calculator `sqrt(81)*2`, helper, cold and warm | 15, 30 | 21.2 ms | 16.4 ms | 1.3× |
+| Rows on screen after the answer: conversions, repositories, web | 20 | 6.4, 8.6, 1.2 ms | 3.5, 6.0, 0.75 ms | 1.4× to 1.8× |
+
+Marked in one pair only: the warm opening without the command (13.8 → 12.2 ms in the second pair, 13.8 → 12.4 ms unmarked in the first) and the empty repository list (0.34 → 0.28 ms). Nothing is marked as higher. One unmarked outlier: file search `report`, cold, 71.6 → 85.7 ms in the first pair and 72.5 → 72.0 ms in the second; its warm value did not move.
+
+Unchanged, and why: file search (72 ms and 110 ms; by Neon's split `fzf` itself is 99.6 % of it on 760,000 paths), the cold opening (214 → 212 ms; the start of Quickshell and Qt), the warm toggle (34.5 → 33.6 ms, of which about 21 ms are the `qs ipc` command, as the opening without it takes 12 to 14 ms), helper start (77 ms), memory (Quickshell 199 → 195 MiB, helper 42 MiB, both in the software-rendered nested session).
+
+For the user to decide, raised by Neon and not changed: (1) in every submenu the pause of 100 ms after a key is now the largest part of the time to the rows (105 to 135 ms in all modes but file search); it is a deliberate delay that saves searches while typing, and shortening it changes behavior. (2) A `qalc` process that stays alive would bring a conversion to about 2 ms at about 28 MiB more memory; not built. (3) The repository titles of the benchmark depend on whether the checkout lies under a folder named `GitHub`; a property of the benchmark data, not of the launcher.
+
+Not measured: painting on the real GPU and on the real desktop; the numbers come from the software-rendered nested session.
 
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
