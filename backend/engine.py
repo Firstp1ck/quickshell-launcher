@@ -18,6 +18,7 @@ import re
 import selectors
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -445,7 +446,12 @@ def _idle_priority_prefix():
 def open_lock(path):
     resolve_paths().require_own_directory(path.parent)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+")
+    # A link could lead to a file of the Wofi launcher, whatever the directory is.
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise OSError(f"{path} is not a regular file")
+    return os.fdopen(descriptor, "r+")
 
 
 def refresh_file_index(cancelled=None):
@@ -533,6 +539,8 @@ def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
                 if process.stdin in ready:
                     try:
                         unsent = unsent[os.write(process.stdin.fileno(), unsent):]
+                    except BlockingIOError:
+                        pass  # The pipe has no room after all; the selector tells when it does.
                     except BrokenPipeError:
                         unsent = b""  # fzf ended early; its output tells what it found.
                     if not unsent:
@@ -759,7 +767,8 @@ def clipboard_text(identifier):
 
 
 def absolute_path_string(path):
-    return isinstance(path, str) and Path(path).is_absolute()
+    # No path holds a NUL, which also separates the entries given to fzf.
+    return isinstance(path, str) and "\0" not in path and Path(path).is_absolute()
 
 
 def repository_path_allowed(path):

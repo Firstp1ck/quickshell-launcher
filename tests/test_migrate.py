@@ -3,11 +3,14 @@ import errno
 import fcntl
 import json
 import os
+import re
+import subprocess
+import sys
 import time
 from unittest import mock
 
 from backend import engine, migrate
-from tests.support import LauncherTestCase, directory_contents, file_index, rate_cache, write_text
+from tests.support import PROJECT, LauncherTestCase, directory_contents, file_index, rate_cache, write_text
 
 
 NAMES = ("submenu-usage.json", "path-history.json", "exchange-rates.json", "repositories.json",
@@ -120,7 +123,8 @@ class ImportTests(LauncherTestCase):
 
     def test_repository_cache_without_absolute_paths_is_invalid(self):
         self.wofi_files()
-        for paths in ([False, None, 1, "relative"], ["/srv/github/x", None], ["/srv/github/x", "relative"]):
+        for paths in ([False, None, 1, "relative"], ["/srv/github/x", None], ["/srv/github/x", "relative"],
+                      ["/srv/github/x", "/srv/git\0hub"]):
             with self.subTest(paths=paths):
                 self.source("repositories.json").write_text(json.dumps({"paths": paths}))
                 self.assert_only_invalid("repositories.json")
@@ -290,16 +294,18 @@ class ImportTests(LauncherTestCase):
 
     def test_unusable_cache_directory_does_not_stop_the_histories(self):
         self.wofi_files()
-        self.cache.mkdir(parents=True)
+        write_text(self.cache / "exchange-rates.json.import", "left by a killed import")
         self.cache.chmod(0o500)
         self.addCleanup(self.cache.chmod, 0o700)
         results = migrate.import_from_wofi()[0]
         self.assertEqual([results[name] for name in NAMES[:2]], ["copied"] * 2)
-        for name in NAMES[2:]:
+        self.assertRegex(results["exchange-rates.json"], "^failed: .*File exists")
+        for name in NAMES[3:]:
             self.assertRegex(results[name], "^failed: .*Permission denied", name)
         self.cache.chmod(0o700)
         results = migrate.import_from_wofi()[0]
         self.assertEqual([results[name] for name in NAMES[2:]], ["copied"] * 4)
+        self.assert_no_temporaries()
 
     def test_filesystem_without_hard_links(self):
         self.wofi_files()
@@ -317,6 +323,38 @@ class ImportTests(LauncherTestCase):
                 self.assertEqual(self.destination("path-history.json").read_text(), "mine")
             for path in (*self.cache.iterdir(), *self.state.iterdir()):
                 path.unlink()
+
+    def test_history_saved_at_the_moment_of_publication_is_kept_without_hard_links(self):
+        self.wofi_files()
+        rename = migrate.rename_without_replacing
+
+        def after_other_writer(temporary, destination):
+            if destination == self.state / "submenu-usage.json":
+                engine.record_submenu_use("files")
+            rename(temporary, destination)
+
+        with mock.patch.object(migrate.os, "link", side_effect=OSError(errno.EPERM, "no hard links")), \
+                mock.patch.object(migrate, "rename_without_replacing", after_other_writer):
+            results = migrate.import_from_wofi()[0]
+        self.assertEqual(results, {**dict.fromkeys(NAMES, "copied"),
+                                   "submenu-usage.json": "skipped: destination exists"})
+        self.assertEqual(set(engine.submenu_usage()), {"files"})
+
+    def test_filesystem_without_any_exclusive_publication_is_a_failure(self):
+        self.wofi_files()
+        refusals = {"refused": mock.Mock(renameat2=mock.Mock(return_value=-1)), "not in libc": object()}
+        for kind, library in refusals.items():
+            with self.subTest(kind=kind), \
+                    mock.patch.object(migrate.os, "link", side_effect=OSError(errno.EPERM, "no hard links")), \
+                    mock.patch.object(migrate.ctypes, "CDLL", return_value=library), \
+                    mock.patch.object(migrate.ctypes, "get_errno", return_value=errno.EINVAL):
+                results = migrate.import_from_wofi()[0]
+                for name in NAMES:
+                    self.assertRegex(results[name], "^failed: ", name)
+                    self.assertFalse(self.destination(name).exists(), name)
+                self.assertFalse((self.state / "import.json").exists())
+                self.assert_no_temporaries()
+        self.assertEqual(migrate.import_from_wofi(), (dict.fromkeys(NAMES, "copied"), True))
 
     def test_other_link_errors_are_failures(self):
         self.wofi_files()
@@ -348,6 +386,49 @@ class ImportTests(LauncherTestCase):
             roots.rmdir() if kind == "directory" else roots.unlink()
             for path in (*self.cache.iterdir(), *self.state.iterdir()):
                 path.unlink()
+
+    def test_roots_that_link_to_the_temporary_copy_are_not_in_place(self):
+        self.wofi_files()
+        roots = self.cache / "files-roots.json"
+        roots.parent.mkdir(parents=True)
+        roots.symlink_to("files-roots.json.import")
+        results = migrate.import_from_wofi()[0]
+        self.assertEqual([results[name] for name in NAMES[4:]], ["skipped: destination exists"] * 2)
+        self.assertFalse((self.cache / "files.index").exists())
+        self.assertEqual(os.readlink(roots), "files-roots.json.import")
+        self.assert_no_temporaries()
+
+    def test_marker_that_is_no_regular_file_is_replaced_without_waiting(self):
+        self.wofi_files()
+        marker = self.state / "import.json"
+        marker.parent.mkdir(parents=True)
+        os.mkfifo(marker)
+        # In a process of its own, whose deadline ends an open() that waits for a writer.
+        result = subprocess.run([sys.executable, "-B", "-m", "backend.cli", "import-wofi"], cwd=PROJECT,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines(), [f"{name}: copied" for name in NAMES])
+        self.assertIn(f"{marker} is damaged", result.stderr)
+        self.assertEqual(migrate.import_from_wofi(), (dict.fromkeys(NAMES, "copied"), False))
+
+    def test_import_lock_that_is_a_link_is_refused_and_leads_to_nothing(self):
+        self.wofi_files()
+        # The lock moves to the cache directory when the state directory is shared.
+        for directory in (self.state, self.cache):
+            if directory == self.cache:
+                self.state.rmdir()
+                self.state.symlink_to(self.wofi_state)
+            directory.mkdir(parents=True)
+            lock = directory / "import.lock"
+            for name in ("absent.lock", "files.lock"):
+                with self.subTest(directory=directory.parent.name, target=name):
+                    lock.symlink_to(self.wofi_cache / name)
+                    before = self.wofi()
+                    with self.assertRaisesRegex(OSError, re.escape(str(lock))):
+                        migrate.import_from_wofi()
+                    self.assertEqual(self.wofi(), before)
+                    self.assertEqual(list(directory.iterdir()), [lock])
+                lock.unlink()
 
     def test_invalid_roots_cost_no_index_copy(self):
         self.wofi_files()

@@ -156,6 +156,32 @@ for number in range(40):
                 self.fail("two holders of one lock")
 
 
+    def test_lock_that_is_a_link_is_refused_and_leads_to_nothing(self):
+        existing = write_text(self.wofi_cache / "existing.lock", "theirs")
+        before = directory_contents(self.wofi_cache)
+        for name, take in (("history.lock", lambda: engine.record_submenu_use("files")),
+                           ("files.lock", engine.refresh_file_index)):
+            lock = (self.state if name == "history.lock" else self.cache) / name
+            lock.parent.mkdir(parents=True)
+            for target in (self.wofi_cache / "absent.lock", existing):
+                with self.subTest(lock=name, target=target.name):
+                    lock.symlink_to(target)
+                    with self.assertRaisesRegex(OSError, re.escape(str(lock))):
+                        take()
+                    self.assertEqual(directory_contents(self.wofi_cache), before)
+                    self.assertEqual(list(lock.parent.iterdir()), [lock])
+                lock.unlink()
+
+    def test_lock_that_is_no_regular_file_is_refused(self):
+        lock = self.state / "history.lock"
+        lock.parent.mkdir(parents=True)
+        os.mkfifo(lock)
+        descriptors = len(os.listdir("/proc/self/fd"))
+        with self.assertRaisesRegex(OSError, re.escape(str(lock))):
+            engine.record_submenu_use("files")
+        self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
+
+
 class FileTests(EngineTestCase):
     def touch(self, name):
         return write_text(self.home / name, "")
@@ -543,6 +569,11 @@ class RepositoryTests(EngineTestCase):
         self.assertEqual([row.title for row in self.rows("repos", "beta")], ["code/beta"])
         self.assertEqual([row.title for row in self.rows("repos", "zzz")], ["No matching repositories"])
 
+    def test_cached_path_with_a_nul_is_dropped(self):
+        self.store("/opt/gam\0ma", "/opt/gamma")
+        self.assertEqual(self.values("repos"), ["/opt/gamma"])
+        self.assertEqual(self.values("repos", "gam"), ["/opt/gamma"])
+
     def test_messages_during_and_after_a_scan(self):
         self.store("/opt/gamma")
         search = SearchEngine()
@@ -776,6 +807,23 @@ class ChildProcessTests(EngineTestCase):
         self.assertGreater(len(expected), 20)
         self.assertEqual(engine.fuzzy_matches("needle", values=values), expected[:20])
         self.assertEqual(engine.fuzzy_matches("needle", values=values, limit=len(values)), expected)
+
+    def test_refused_write_to_the_search_program_is_repeated(self):
+        values = [f"{number} needle" for number in range(20_000)]
+        expected = engine.fuzzy_matches("needle", values=values, limit=len(values))
+        self.assertEqual(len(expected), len(values))
+        write = os.write
+        refused = []
+
+        def refuse_second(descriptor, data):
+            refused.append(len(refused) == 1)
+            if refused[-1]:
+                raise BlockingIOError
+            return write(descriptor, data)
+
+        with mock.patch.object(engine.os, "write", refuse_second):
+            self.assertEqual(engine.fuzzy_matches("needle", values=values, limit=len(values)), expected)
+        self.assertGreater(len(refused), 2)
 
     def test_cancelled_calculation(self):
         self.fake_programs("qalc", script=STUBBORN_PROGRAM)
