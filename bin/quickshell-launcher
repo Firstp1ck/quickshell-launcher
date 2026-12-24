@@ -6,7 +6,10 @@ self=$(readlink -f -- "${BASH_SOURCE[0]}")
 root=$(dirname -- "$(dirname -- "$self")")
 # Quickshell finds an instance by the canonical path of its configuration. Every call names it, so none
 # reaches another Quickshell application, and a selection inherited from one must not get in the way.
-config=$root/quickshell/launcher/shell.qml
+# An AppImage is mounted at another path for every call, so its AppRun names a directory that stays the same.
+# packaging/serve.sh fills it with a copy of the configuration.
+served=${QUICKSHELL_LAUNCHER_SERVED:-$root}
+config=$served/quickshell/launcher/shell.qml
 unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST
 
 START_SECONDS=5
@@ -28,6 +31,16 @@ Usage: quickshell-launcher <command>
   import-wofi       Import histories and caches of the Wofi launcher once.
 
 toggle and open start the launcher when it does not run. Without a monitor the compositor chooses one.
+EOF
+    [[ $served != "$root" ]] || return 0
+    cat <<'EOF'
+
+Only in the AppImage:
+
+  --install         Install or update the launcher for this user, with the command
+                    ~/.local/bin/quickshell-launcher.
+  --uninstall       Remove what --install added; histories, caches and settings stay.
+  --version         Print the version.
 EOF
 }
 
@@ -108,6 +121,9 @@ end_started() {
 start() {
     # Another caller can have started it while this one waited for the lock.
     ! running || return 0
+    # Only the AppImage has this file here; in the repository it is packaging/serve.sh.
+    # shellcheck disable=SC1091
+    if [[ $served != "$root" ]]; then source "$root/serve.sh"; fi
     local deadline=$((SECONDS + START_SECONDS))
     add_flatpak_directories
     mark=QUICKSHELL_LAUNCHER_START=$$-$EPOCHREALTIME
@@ -151,6 +167,8 @@ quoted() {
 # End the instance, also one that still loads or answers no calls. Only qs can tell when none is left: it reports a
 # failed connection with the same status as a missing instance, so status and output decide together.
 stop() {
+    # The directory of an AppImage does not exist before its first start, which qs reports as a wrong path.
+    [[ -e $config ]] || return 0
     local deadline=$(($(microseconds) + CALL_SECONDS * 1000000)) left output status answer="" none
     none="No running instances for \"$(quoted "$config")\""
     while left=$((deadline - $(microseconds))) && ((left > 0)); do

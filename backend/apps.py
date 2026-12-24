@@ -5,6 +5,7 @@ import re
 import shlex
 import warnings
 
+from backend.hostenv import host_environment
 from backend.paths import resolve_paths
 
 
@@ -66,7 +67,22 @@ def launch(app, context):
         | GLib.SpawnFlags.STDERR_TO_DEV_NULL, None, None, None, None)
 
 
+def host_context():
+    """Return a context that starts applications in the environment of the desktop, or None if this is one."""
+    host = host_environment()
+    if host == dict(os.environ):
+        return None
+    context = Gio.AppLaunchContext()
+    for name in os.environ.keys() - host.keys():
+        context.unsetenv(name)
+    for name, value in host.items():
+        if os.environ.get(name) != value:
+            context.setenv(name, value)
+    return context
+
+
 def launch_application(app, context):
+    context = context or host_context()
     if not app.get_boolean("Terminal"):
         if app.get_boolean("DBusActivatable") and not app.get_executable():
             # The message bus starts this program, so it cannot inherit the caller's descriptors.

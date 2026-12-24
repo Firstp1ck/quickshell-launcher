@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlencode
 
 from backend.engine import QUICK_ACTIONS, stop_process
+from backend.hostenv import host_environment
 from backend.paths import resolve_paths
 from backend.quick_actions import quick_action_command
 
@@ -34,9 +35,13 @@ def open_repository_command(path):
 
 
 def start_detached(command, *, cwd=None, env=None):
-    """Start a program that outlives the caller and shares no session or descriptor with it."""
+    """Start a program that outlives the caller and shares no session or descriptor with it.
+
+    Without `env` it gets the environment of the desktop, not that of the AppImage.
+    """
     # Programs start in the home directory, as from the Hyprland binding, not in this checkout.
-    process = subprocess.Popen(command, cwd=cwd or resolve_paths().home, env=env, start_new_session=True,
+    process = subprocess.Popen(command, cwd=cwd or resolve_paths().home,
+                               env=host_environment() if env is None else env, start_new_session=True,
                                close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
     # The helper lives long; without a waiter every finished program would stay a zombie.
@@ -44,7 +49,8 @@ def start_detached(command, *, cwd=None, env=None):
 
 
 def start_quick_action_step(action, *, env=None):
-    start_detached([sys.executable, "-m", "backend.cli", "quick-action", action], cwd=PROJECT, env=env)
+    # The step is the launcher itself, so it keeps the environment of the launcher.
+    start_detached([sys.executable, "-m", "backend.cli", "quick-action", action], cwd=PROJECT, env=env or os.environ)
 
 
 def leave_caller_session():
