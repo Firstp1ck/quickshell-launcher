@@ -132,7 +132,7 @@ State: `open`, `built`, `verified`, `limited`. Evidence is filled in during the 
 | 37 | A repository opens with `kitty --working-directory <path> -e nvim .` and is recorded in recent paths. | 1 | | open |
 | 38 | Quick actions: four categories, fourteen actions; the parent menu searches all of them. | 1 | | open |
 | 39 | Each action issues exactly the command of the current launcher. | 1 | | open |
-| 40 | An action starts only after the window is hidden and 0.2 s have passed. | 1, 3 | | open |
+| 40 | A quick action's command starts at least 0.2 s after the helper told QML to close, and the window is hidden by then. Recorded intents carry a monotonic time so the live test can compare it with the hide. | 1, 3 | | open |
 | 41 | Power actions go through `power_action.sh` unchanged, keeping its three-second delay. | 1 | | open |
 | 42 | On opening, the index refreshes when older than five minutes or built for other roots, and rates when older than one hour or incomplete. `refresh-data` refreshes both in parallel. | 1 | | open |
 | 43 | Typing stays responsive while index, rate and repository jobs run; superseded results never replace current ones. | 1, 3 | | open |
@@ -155,6 +155,32 @@ State: `open`, `built`, `verified`, `limited`. Evidence is filled in during the 
 | 55 | `./dev.sh check` runs lint, backend tests, QML tests and the nested smoke test from a fresh clone. | 3, 4 | | open |
 | 56 | `README.md` and `DEVELOPMENT.md` describe use, layout, tests and known limits; `docs/gui-workflows.md` holds the workflow catalog. | 4, review | | open |
 
+## Edge cases
+
+Found by Gemini 4 Neon (high) on the plan, the protocol and the current launcher before implementation, 17 findings, self-reported confidence 88/100. Each was checked by the orchestrator. "Protocol" means `docs/protocol.md` now says it.
+
+| # | Finding | Decision | Handled in |
+| --- | --- | --- | --- |
+| E1 | `Gio.DesktopAppInfo.launch()` hands the helper's standard output and error to the started application. Confirmed by the orchestrator: the child's descriptor 1 was the caller's pipe. Output of an application would corrupt the protocol, and a long-lived application would keep the pipe open after the helper dies. | Accepted. Applications start through `launch_uris_as_manager` with output and error to `/dev/null` (confirmed to work), and the helper moves the protocol stream to a close-on-exec descriptor. A test starts a fake desktop entry that prints and sleeps, kills the helper and expects immediate end-of-file and JSON-only output. | Protocol; waves 1a, 1b |
+| E2 | A row of an earlier input could be activated while the newer query is debounced or running. | Accepted. QML takes the next generation at once on a text or mode change; the helper accepts an activation only for the newest generation it received and has answered. | Protocol; waves 1b, 2 |
+| E3 | The vendored engine would look for `screenshot.py` next to itself. | Already in the wave 1a brief: scripts are resolved from the config directory, and all fourteen commands are asserted. | Wave 1a |
+| E4 | "After the window is hidden and 0.2 s" was not testable and its order was open. | Accepted. The close effect is written first, then the delayed child starts; intents carry a monotonic time; row 40 reworded. | Protocol; waves 1a, 1b, 3 |
+| E5 | Tests and the nested session could scan `/`, reach the network, raise a desktop notification or use the real session bus. | Accepted. `LAUNCHER_REPO_ROOT`; notifications go through the action adapter; the test support removes `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY` and `DISPLAY` and forces offline mode. The nested sandbox already clears the environment and has no network. | Protocol; waves 1a, 1b, 3 |
+| E6 | The import could create or truncate Wofi's lock file, wait up to 180 s for it, race a second importer, or overwrite a destination written meanwhile. | Accepted. Wofi's lock is opened read-only and only if it exists, with a bounded wait (`skipped: busy`, the launcher then builds its own index); an import lock in the launcher's state directory; the final step is a link that fails when the destination exists. | Wave 1a |
+| E7 | Going back needs the earlier placeholder and Back label, not only mode and text. | Accepted. QML stacks `(mode, text, placeholder, back)`; the two default hints are fixed texts in QML. | Protocol; wave 2 |
+| E8 | One shared worker pool lets a 180 s index build or a 60 s repository scan delay typing; child processes could outlive a cancelled query or the helper. | Accepted. Separate workers for queries and for background jobs; cancelled and shut-down children are terminated, waited for and killed if needed; a test types during slow jobs and checks that no process is left after exit. | Wave 1b |
+| E9 | GLib reads `XDG_DATA_DIRS` once; new desktop entries appear in `get_all()` with a delay of up to two seconds; `qs ipc` without `-p` can address a sibling Quickshell app; two cold toggles can race. | Accepted. Flatpak directories are added before GLib is first used and by the wrapper before `qs` starts; tests wait for a new entry instead of expecting it at once; the wrapper passes the canonical config path to `qs` and `qs ipc`, and checks again for a running instance after it holds the start lock. | Waves 1a, 3 |
+| E10 | The persistent helper would keep an old scan error, an old offline label and old rates across openings; a rate update would not refresh the `conversions` menu. | Accepted, except one part. Per-opening state starts fresh, changed cache files are read again on `open`, and the modes per kind of change are listed. **Rejected:** limiting rate status messages to conversion modes. The current launcher shows them in every mode, and this work keeps its behavior. | Protocol; wave 1b |
+| E11 | A `text` effect equal to the current text would not query again, so a fetch row would do nothing visible; what Tab does per row kind was not written down. | Accepted. The table of row kind and key is in the protocol; QML queries on every `text` effect. | Protocol; waves 1b, 2 |
+| E12 | With a leading message row (`10 CHR to EUR`) the selection must start on the first selectable row; a refresh must not blank cached rows. | Accepted. | Protocol; wave 2 |
+| E13 | Clipboard text could stay in QML's model while hidden, in the warm-open cache or in a trace. | Accepted. QML empties model and text on hide and caches only the empty main menu; trace lines hold no text. A canary string is searched in traces, logs, intents and state files. | Protocol; waves 1b, 2, 3 |
+| E14 | No route proved a successful rate download, the choice between two monitors, the clamp on a small screen, or that started programs do not hold the helper's pipes. | Accepted. `LAUNCHER_RATE_URLS` and `LAUNCHER_ECB_URL` (local files in tests); the live test adds a second output and checks dimming by pixel values; the size clamp is a plain function with a unit test; the pipe test of E1. | Protocol; waves 1a, 1b, 3 |
+| E15 | Behaviors of the current launcher that no ledger row names: sixteen popular currencies first; `10` alone carried into categories; free `qalc` units and the `to`, `in`, `->` forms; `%`, `π`, `tau`, `e` and the limits of the calculator; recent paths above a trailing "Building file suggestions…"; "File: " and "Directory: " titles; "Whitespace" for blank clipboard entries; the empty quick-actions menu shows only the four categories; spaces-only input in the main menu. | Accepted as test cases in `tests/test_engine.py`. They hold by construction while the engine is vendored unchanged; the tests keep them through the performance phase. | Wave 1a |
+| E16 | Restart details: a reused generation, reopening during the three-second wait, a helper that dies at once forever. | Accepted. Generations are never reused; no `open` for a closed session; never two helpers; restarts stop after three failures in a row until the next opening. | Protocol; waves 2, 3 |
+| E17 | A read-only SQLite open of a WAL database fails in a read-only directory; `immutable=1` would hide new clipboard entries. | Accepted as a constraint: keep `mode=ro`, never `immutable=1`; the test proves an unchanged file by content and modification time, and that an entry added by another connection becomes visible. | Wave 1a |
+
+Candidates for the measured performance phase, from the same search, none applied yet: unit conversions in-process or in one `qalc` call (`10 kg` takes 165–209 ms); a per-opening clipboard cache (206–233 ms per key); a debounce per mode instead of 100 ms everywhere; caching the parsed desktop recents and stopping after 100 existing paths; listing applications only when a directory changed; one reusable temporary directory for `qalc` and one freshness check per file query.
+
 ## Waves
 
 Workers are Claude Opus 5.6 at medium effort. Task branch `feat/launcher` in the primary checkout; parallel workers get their own worktree and branch and the orchestrator merges them. The orchestrator owns `docs/protocol.md`, this plan and merges.
@@ -170,7 +196,7 @@ Workers are Claude Opus 5.6 at medium effort. Task branch `feat/launcher` in the
 
 Order: 0, 1a and 2 in parallel → 1b → 3 → 4.
 
-Progress: wave 0 merged into `feat/launcher` at `fe9003b` (2026-12-24).
+Progress: wave 0 merged into `feat/launcher` at `fe9003b` (2026-12-24). Waves 1a and 2 started before the edge-case search ended; its accepted findings were sent to both workers as a follow-up.
 
 ## Review and later phases
 

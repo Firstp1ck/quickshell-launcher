@@ -5,7 +5,8 @@ The Quickshell frontend (`quickshell/launcher/shell.qml`) starts one long-lived 
 ## Transport
 
 - One JSON object per line, UTF-8, `\n` terminated, in both directions. No message spans lines.
-- The helper writes protocol messages only to the file descriptor it received as standard output. Diagnostics go to standard error. Programs the helper starts never inherit the protocol descriptors.
+- The helper writes protocol messages only to the file descriptor it received as standard output. Diagnostics go to standard error.
+- Programs the helper starts never inherit the protocol descriptors. At start the helper moves the protocol stream to a close-on-exec descriptor and points descriptor 1 at `/dev/null`, so a library that starts a program without asking (GLib does, for desktop entries) cannot hand it the pipe. Started programs get `/dev/null` as standard input, output and error.
 - Unknown fields are ignored. An unknown `op` is answered with an `error` event and otherwise has no effect.
 - Text shown to the user is plain text. Neither side interprets markup in it.
 
@@ -13,10 +14,10 @@ The Quickshell frontend (`quickshell/launcher/shell.qml`) starts one long-lived 
 
 | Concern | Owner |
 | --- | --- |
-| Current mode, the stack of earlier `(mode, text)` pairs, text field, selection, scrolling, debounce | QML |
+| Current mode, the stack of earlier `(mode, text, placeholder, back)` entries, text field, selection, scrolling, debounce | QML |
 | What a query returns, what activating a row does, histories, caches, background refreshes, starting programs | Helper |
 
-QML never reads or writes the launcher's files and never starts a program for an action. The helper never decides what is selected.
+QML never reads or writes the launcher's files and never starts a program for an action. The helper never decides what is selected. QML sends the text field's content as it is, without trimming: leading and trailing spaces change results.
 
 ## Modes
 
@@ -30,7 +31,7 @@ QML never reads or writes the launcher's files and never starts a program for an
 {"op": "open", "session": 12}
 ```
 
-The launcher window is about to be shown. `session` is a number that grows with every opening. The helper cancels work of older sessions, forgets rows of older sessions, starts the freshness checks (file index older than five minutes or built for other roots, rates older than one hour or incomplete, changed desktop entries) in the background, and allows one repository scan for this session. It answers with `rows` for `main` with empty text, generation `0`.
+The launcher window is about to be shown. `session` is a number that grows with every opening. The helper cancels work of older sessions, forgets rows of older sessions, starts the freshness checks (file index older than five minutes or built for other roots, rates older than one hour or incomplete, changed desktop entries) in the background, and allows one repository scan for this session. State that belongs to one opening (a repository scan error, the offline label of the rates) starts fresh, and caches another process may have rewritten (`refresh-data`) are read again when their file changed. It answers with `rows` for `main` with empty text, generation `0`.
 
 ### `query`
 
@@ -38,7 +39,9 @@ The launcher window is about to be shown. `session` is a number that grows with 
 {"op": "query", "session": 12, "gen": 7, "mode": "files", "text": "rep"}
 ```
 
-`gen` grows with every query of a session. A new query cancels the running one of the same session: the helper stops waiting for its `fzf` or `qalc` process and sends nothing for it. Entering `repos` for the first time in a session starts the repository scan.
+`gen` starts at `1` and grows with every query of a session; it is never reused, also not after a helper restart. A new query cancels the running one of the same session: the helper ends its `fzf` or `qalc` process and sends nothing for it. Entering `repos` for the first time in a session starts the repository scan.
+
+QML takes the next `gen` the moment the text or the mode changes, before its debounce timer runs. Rows of the earlier `gen` cannot be activated from then on, even though the query for the new one has not been sent yet.
 
 ### `activate`
 
@@ -46,7 +49,20 @@ The launcher window is about to be shown. `session` is a number that grows with 
 {"op": "activate", "session": 12, "gen": 7, "row": 3, "key": "enter"}
 ```
 
-`key` is `enter` (Enter or a click) or `tab`. `row` is the index into the rows of generation `gen`. The helper answers with exactly one `effect` event. If `session` and `gen` are not the latest rows the helper sent, or `row` is out of range or names a `message` row, the effect is `none` and nothing else happens. An activation is never replayed.
+`key` is `enter` (Enter or a click) or `tab`. `row` is the index into the rows of generation `gen`. The helper answers with exactly one `effect` event. The effect is `none`, and nothing else happens, unless all of these hold: the session is open; `gen` is the newest generation the helper has received for it (`0` after `open`); the helper has sent the rows of that generation; `row` is in range and not a `message` row. An activation is never replayed.
+
+What a row does:
+
+| Row kind | Enter | Tab |
+| --- | --- | --- |
+| `submenu`, `source` | `mode` | `mode` |
+| `refresh` | `text` with the row's completion; a forced rate download starts in the background | same as Enter |
+| `complete` | `text` with the row's completion | same as Enter |
+| `copy`, `clipboard` | copies, then `close` | `text` with the completion if the row has one, else `none` |
+| `app`, `path`, `web`, `repo`, `action` | starts or opens, then `close` | `text` with the completion if the row has one, else `none` |
+| `message` | `none` | `none` |
+
+A failing action (a path or repository that no longer exists, an expired clipboard entry, a program that cannot be started) gives `error` and the window stays open.
 
 ### `close`
 
@@ -75,7 +91,7 @@ Sent once after start, before anything else.
 ]}
 ```
 
-The complete result of one query, in display order. An empty result is sent as one `message` row, never as an empty list.
+The complete result of one query, in display order. An empty result is sent as one `message` row, never as an empty list. QML selects the first row that is not a `message` row, which need not be the first row, and nothing if there is none.
 
 | Field | Meaning |
 | --- | --- |
@@ -102,13 +118,13 @@ The answer to `activate`.
 
 | `effect` | QML does |
 | --- | --- |
-| `mode` | Pushes the current `(mode, text)` and enters `mode` with `text`, `placeholder` and the `back` label. The helper has already recorded the use of the menu. |
-| `text` | Replaces the text field with `text`, cursor at the end, and queries again. |
-| `close` | Hides the window. The action has been started or handed to its adapter. |
+| `mode` | Pushes the current `(mode, text, placeholder, back)` and enters `mode` with `text`, `placeholder` and the `back` label. The helper has already recorded the use of the menu. |
+| `text` | Replaces the text field with `text`, cursor at the end, and queries again, also when `text` equals what the field already holds. |
+| `close` | Hides the window. The action has been started or handed to its adapter. For a quick action the helper writes this event first and then starts a detached child that waits 0.2 s before it runs the command, so the window is gone when a screenshot or picker starts. |
 | `error` | Stays open and shows `message` in the status line as an error. |
 | `none` | Nothing. |
 
-Going back is done by QML alone: it pops the stack and queries the earlier mode with its earlier text. The helper is not told, so going back never counts as a use.
+Going back is done by QML alone: it pops the stack, restores the earlier mode with its text, placeholder and Back label, and queries it. The helper is not told, so going back never counts as a use. The placeholder of `main` and the two default hints of the status line are fixed texts in QML.
 
 ### `status`
 
@@ -124,7 +140,14 @@ Replaces the status line until the next mode change. `tone` is `info`, `warning`
 {"event": "changed", "modes": ["files"]}
 ```
 
-Background data changed. QML repeats its current query if its mode is listed, or if `modes` contains `*`. Prefix entries end in `:` (`convert:` covers every conversion category).
+Background data changed. QML repeats its current query if its mode is listed, or if `modes` contains `*`. Prefix entries end in `:` (`convert:` covers every conversion category). The rows on screen stay visible until the new ones arrive; they cannot be activated in between.
+
+| Data | `modes` |
+| --- | --- |
+| File index built | `["files"]` |
+| Rates downloaded, or the download failed | `["conversions", "convert:", "calculator"]` |
+| Repository scan ended | `["repos"]` |
+| Desktop entries changed | `["main"]` |
 
 ### `error`
 
@@ -137,7 +160,8 @@ A request could not be understood. Shown in the status line.
 ## Failure behavior
 
 - If the helper exits, QML shows "Search stopped. Restarting…" and starts it again after three seconds. Rows from the dead helper stay visible but cannot be activated.
-- After a restart QML sends `open` again for the visible session, then its current query.
+- After a restart QML sends `open` again for the session only if the window is still visible, then its current query with a new `gen`. If the window was closed in the meantime the helper is still restarted, so the next opening is warm, and no `open` is sent for the closed session. At no time do two helpers run.
+- After three exits in a row without a `rows` event in between, QML stops restarting and shows "Search is unavailable. Reopen the launcher to retry." The next opening of the window tries again.
 - The helper survives a failing query: it sends a `message` row with tone `error` naming what failed.
 
 ## Test adapters
@@ -146,8 +170,15 @@ Environment variables read by the helper and the command-line tool. They exist f
 
 | Variable | Effect |
 | --- | --- |
-| `LAUNCHER_ACTIONS=record:<file>` | Every action (start a program, copy, open, web search, quick action) is appended to `<file>` as one JSON line describing the intent and is **not** executed. |
-| `LAUNCHER_TRACE=<file>` | Timestamps (monotonic nanoseconds) of received requests and sent events are appended to `<file>` as JSON lines. QML appends its own events to the same file. |
-| `LAUNCHER_OFFLINE=1` | Rate downloads fail immediately as if the network were unreachable. |
+| `LAUNCHER_ACTIONS=record:<file>` | Every action (start a program, copy, open, web search, quick action, notification) is appended to `<file>` as one JSON line describing the intent and is **not** executed. Each line carries `ts`, monotonic nanoseconds, comparable with the trace. Clipboard copies record length and SHA-256, never the text. |
+| `LAUNCHER_TRACE=<file>` | Timestamps (monotonic nanoseconds) of received requests and sent events are appended to `<file>` as JSON lines. QML appends its own events to the same file. A trace line holds only `ts`, the side, the `op` or `event` name, `session`, `gen`, `mode` and a row count: never query text, titles or details. |
+| `LAUNCHER_OFFLINE=1` | Rate downloads fail immediately as if the network were unreachable. Wins over the two variables below. |
+| `LAUNCHER_RATE_URLS=<url> [<url>…]` | Replaces the JSON rate sources, in order. `file:` URLs are allowed. |
+| `LAUNCHER_ECB_URL=<url>` | Replaces the fallback source. |
+| `LAUNCHER_REPO_ROOT=<directory>` | The repository scan starts here instead of `/`. |
 
 All data locations follow `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` and `XDG_DATA_DIRS`, so a test isolates the helper by pointing these at a temporary directory.
+
+## Privacy
+
+Clipboard previews exist in the helper only between `open` and `close`. QML empties its row model and the text field when the window hides, and keeps across openings only the rows of `main` with empty text, which it paints before the helper answers. No clipboard text reaches standard error, a trace, a recorded intent or a state file.
