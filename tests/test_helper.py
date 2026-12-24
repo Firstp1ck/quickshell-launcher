@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import select
 import signal
 import subprocess
 import sys
@@ -14,7 +13,7 @@ import time
 
 from backend import engine, protocol
 from tests.support import (PROJECT, STUBBORN_PROGRAM, clipboard_database, desktop_entry, file_index, rate_cache,
-                           rate_source, wait_until, write_executable, write_text)
+                           rate_source, read_line, wait_until, write_executable, write_text)
 from tests.support.helper import HelperProcess, HelperTestCase, is_running
 
 
@@ -882,16 +881,18 @@ class ShutdownTests(QuietTestCase):
         self.assertEqual(helper.finish()[0], 0)
 
     @staticmethod
-    def pipe_is_full(descriptor):
-        waiting = int.from_bytes(fcntl.ioctl(descriptor, termios.FIONREAD, bytes(4)), sys.byteorder)
-        # Less than one page may stay free while a longer write waits.
-        return waiting > fcntl.fcntl(descriptor, fcntl.F_GETPIPE_SZ) - 4096
+    def unread_bytes(descriptor):
+        return int.from_bytes(fcntl.ioctl(descriptor, termios.FIONREAD, bytes(4)), sys.byteorder)
 
-    def start_unread(self):
+    def pipe_is_full(self, descriptor):
+        # Less than one page may stay free while a longer write waits.
+        return self.unread_bytes(descriptor) > fcntl.fcntl(descriptor, fcntl.F_GETPIPE_SZ) - 4096
+
+    def start_unread(self, stderr=None):
         """Start a helper whose events only read_event() reads."""
         with self.stderr.open("ab") as errors:
             process = subprocess.Popen([sys.executable, "-B", "-m", "backend.helper"], cwd=PROJECT, bufsize=0,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr or errors)
         for cleanup in (process.stdin.close, process.stdout.close, process.wait, process.kill):
             self.addCleanup(cleanup)
         self.assertEqual(self.read_event(process)["event"], "ready")
@@ -899,15 +900,7 @@ class ShutdownTests(QuietTestCase):
 
     def read_event(self, process):
         """Read one event with a deadline; none may follow it yet."""
-        data = b""
-        deadline = time.monotonic() + 5
-        while not data.endswith(b"\n"):
-            ready = select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]
-            self.assertTrue(ready, "the helper wrote no complete event in time")
-            chunk = process.stdout.read(65536)
-            self.assertTrue(chunk, "the helper closed the event pipe")
-            data += chunk
-        return json.loads(data)
+        return json.loads(read_line(process.stdout))
 
     def test_full_event_pipe_does_not_delay_the_exit(self):
         for number in range(300):
@@ -930,6 +923,75 @@ class ShutdownTests(QuietTestCase):
                     end(process)
                     self.assertEqual(process.wait(5), 0)
                     self.assertLess(time.monotonic() - begin, 2)
+
+    def check_dropped(self, process, *names):
+        """Close the input and check the exit and the activations named on standard error."""
+        begin = time.monotonic()
+        process.stdin.close()
+        self.assertEqual(process.wait(5), 0)
+        self.assertLess(time.monotonic() - begin, 2)
+        self.assertEqual(self.stderr.read_text().splitlines(),
+                         [f"Launcher helper: dropped an activation that had not ended at the exit: {name}"
+                          for name in names])
+
+    def test_activation_whose_effect_cannot_be_written_is_dropped_and_named(self):
+        process = self.start_unread()
+        process.stdin.write(b'{"op": "open", "session": 1}\n')
+        self.read_event(process)
+        query = '{"op": "query", "session": 1, "gen": %d, "mode": "%s", "text": "%s"}\n'
+        process.stdin.write((query % (1, "quick:audio", "")).encode())
+        length = len(read_line(process.stdout))
+        process.stdin.write((query % (2, "web", "x")).encode())
+        length += len(read_line(process.stdout))
+        # The web rows leave exactly the room that the rows of the action need, so its effect finds none.
+        size = fcntl.fcntl(process.stdout.fileno(), fcntl.F_SETPIPE_SZ, 4096)
+        process.stdin.write((query % (3, "web", "x" * (size - length + 1))).encode())
+        wait_until(lambda: self.unread_bytes(process.stdout.fileno()), message="the first rows were not sent")
+        process.stdin.write((query % (4, "quick:audio", "")).encode())
+        wait_until(lambda: self.unread_bytes(process.stdout.fileno()) == size, message="the event pipe did not fill")
+        activation = b'{"op": "activate", "session": 1, "gen": 4, "row": %d, "key": "enter"}\n'
+        process.stdin.write(activation % 0 + activation % 1)
+        self.check_dropped(process, "action, row 0 (session 1, gen 4)", "action, row 1 (session 1, gen 4)")
+        self.assertEqual(self.intents(), [])
+
+    def test_activation_that_waits_for_the_history_is_dropped_and_named(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        with (self.state / "history.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process = self.start_unread()
+            process.stdin.write(b'{"op": "open", "session": 1}\n')
+            row = index_of(self.read_event(process)["rows"], title="Calculate")
+            process.stdin.write(b'{"op": "activate", "session": 1, "gen": 0, "row": %d, "key": "enter"}\n' % row)
+            self.check_dropped(process, f"submenu, row {row} (session 1, gen 0)")
+        self.assertEqual(process.stdout.read(), b"")
+        self.assertEqual(self.usage(), {})
+
+    def test_activations_that_were_never_dispatched_are_named(self):
+        for number in range(300):
+            desktop_entry(self.system, f"entry-{number}", title=f"Entry {number} " + "x" * 300)
+        process = self.start_unread()
+        process.stdin.write(b'{"op": "open", "session": 1}\n')
+        wait_until(lambda: self.pipe_is_full(process.stdout.fileno()), message="the event pipe did not fill")
+        process.stdin.write(b'{"op": "activate", "session": 1, "gen": 0, "row": 3, "key": "enter"}\n'
+                            b'{"op": "frobnicate"}\n')
+        self.check_dropped(process, "unknown, row 3 (session 1, gen 0)")
+
+    def test_full_standard_error_does_not_delay_the_exit(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        with (self.state / "history.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            reading, writing = os.pipe()
+            self.addCleanup(os.close, reading)
+            self.addCleanup(os.close, writing)
+            os.write(writing, b"x" * fcntl.fcntl(writing, fcntl.F_GETPIPE_SZ))
+            process = self.start_unread(stderr=writing)
+            process.stdin.write(b'{"op": "open", "session": 1}\n')
+            self.read_event(process)
+            process.stdin.write(b'{"op": "activate", "session": 1, "gen": 0, "row": 0, "key": "enter"}\n')
+            begin = time.monotonic()
+            process.stdin.close()
+            self.assertEqual(process.wait(5), 0)
+            self.assertLess(time.monotonic() - begin, 2)
 
     def test_rows_that_could_not_be_written_cannot_be_activated(self):
         trace = self.root / "trace.jsonl"
@@ -1003,6 +1065,10 @@ class IsolationTests(QuietTestCase):
                 self.assertEqual(status, 0)
                 self.assertLess(seconds, 2)
                 self.assertFalse(is_running(pid))
+                self.assertEqual(self.stderr.read_text().splitlines()[-1],
+                                 "Launcher helper: dropped an activation that had not ended at the exit: "
+                                 "clipboard, row 0 (session 1, gen 1)")
+                self.assertEqual([event for event in helper.events if event["event"] == "effect"], [])
 
     def test_clipboard_owner_outlives_a_normal_exit(self):
         self.use_live_actions()

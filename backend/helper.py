@@ -7,7 +7,7 @@ held up by a QML that stopped reading. `Helper.lock` guards the session and the 
 per-opening state, and events that depend on them are sent while holding it.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import os
 from queue import Empty, SimpleQueue
 import signal
@@ -31,6 +31,7 @@ SHUTDOWN_LIMIT = 1.7
 DISPATCH_LIMIT = 0.5
 # The end of it, kept for a wl-copy that hangs: this long to end after a request, and as long after a kill.
 COPY_END_LIMIT = 0.1
+REPORT_LIMIT = 0.1  # After SHUTDOWN_LIMIT, for naming dropped activations; standard error can be a full pipe.
 INPUT_ENDED = None  # Takes the place of an exit status: the dispatching thread reports that one.
 INDEX_WAIT_LIMIT = 180  # The time engine.refresh_file_index allows a build, here one of another process.
 INDEX_WAIT_STEP = 0.25
@@ -140,6 +141,13 @@ class Session:
         self.rows = None
 
 
+@dataclass(eq=False)
+class Activation:
+    """A received activation that has not ended yet."""
+    request: dict
+    kind: str = "unknown"  # Of its row, once that was found.
+
+
 def file_signature(path):
     try:
         status = path.stat()
@@ -173,6 +181,8 @@ class Helper:
         self.lock = threading.RLock()
         self.stopping = threading.Event()
         self.session = None
+        self.activations = []  # Those that have not ended.
+        self.abandoned = threading.Event()  # Set when the exit no longer waits for them.
         self.running = set()  # Kinds of background jobs.
         self.rates_announced = False
         self.signatures = {}
@@ -197,10 +207,30 @@ class Helper:
         """End every child the helper waits for; programs started for the user keep running."""
         self.stopping.set()
         self.workers["actions"].finish(deadline - 2 * COPY_END_LIMIT)
+        self.abandoned.set()
         self.actions.end_copy(COPY_END_LIMIT)
         # The other workers have no children, and a download cannot be interrupted.
         for name in ("query", "index", "scan"):
             self.workers[name].finish(deadline)
+
+    def report_dropped(self, lines):
+        """Name every activation that has not ended, also those among the lines not handled yet."""
+        dropped = list(self.activations)
+        while True:
+            try:
+                received = lines.get_nowait()
+            except Empty:
+                break
+            try:
+                request = protocol.decode_request(received[0]) if received else {}
+            except protocol.ProtocolError:
+                continue
+            if request.get("op") == "activate":
+                dropped.append(Activation(request))
+        for activation in dropped:
+            request = activation.request
+            print(f"Launcher helper: dropped an activation that had not ended at the exit: {activation.kind}, "
+                  f"row {request['row']} (session {request['session']}, gen {request['gen']})", file=sys.stderr)
 
     # Requests
 
@@ -253,6 +283,9 @@ class Helper:
                                          request["text"], session.query)
 
     def activate(self, request):
+        activation = Activation(request)
+        # Before the lock, which a write to a full event pipe can hold until the exit.
+        self.activations.append(activation)
         with self.lock:
             session, suggestion, mode = self.session, None, None
             # Rows exist only once those of the newest generation were sent.
@@ -261,8 +294,9 @@ class Helper:
                 # Without its texts: the queue can outlive the session, and they may be clipboard previews.
                 suggestion = replace(session.rows[request["row"]], title="", detail="", icon="")
                 mode = session.mode
+                activation.kind = suggestion.kind
         # Refusals go through the worker too, so effects keep the order of the requests.
-        self.workers["actions"].submit(self.carry_out, request, suggestion, mode)
+        self.workers["actions"].submit(self.run_activation, activation, suggestion, mode)
 
     def close(self, request):
         with self.lock:
@@ -289,8 +323,20 @@ class Helper:
                                                            rows=[row_message(row, tone) for row in rows]):
                 session.rows = rows
 
+    def run_activation(self, activation, suggestion, mode):
+        if self.abandoned.is_set():
+            return
+        try:
+            self.carry_out(activation.request, suggestion, mode)
+        finally:
+            # Otherwise it stays listed, because the exit may already have kept back its effect.
+            if not self.abandoned.is_set():
+                self.activations.remove(activation)
+
     def carry_out(self, request, suggestion, mode):
         def send_effect(decision):
+            if self.abandoned.is_set():
+                return
             fields = {name: getattr(decision, name) for name in protocol.EFFECTS[decision.effect]}
             self.stream.send("effect", session=request["session"], gen=request["gen"],
                              effect=decision.effect, **fields)
@@ -301,6 +347,8 @@ class Helper:
         decision = engine.decide(suggestion, request["key"], mode)
         if decision.after_close:
             send_effect(decision)
+            if self.abandoned.is_set():
+                return  # The write waited until the exit, which names this activation as dropped.
             outcome = engine.carry_out(decision, self.actions)
             if outcome.effect == "error":
                 # The window, and with it the status line, is already gone.
@@ -474,6 +522,9 @@ def main():
         except Empty:
             status = 0  # The start still waits, or QML keeps the pipe open but does not read.
     helper.shutdown(deadline)
+    reporter = threading.Thread(target=helper.report_dropped, args=(lines,), name="report", daemon=True)
+    reporter.start()
+    reporter.join(REPORT_LIMIT)
     # A plain return would wait for a thread that still downloads or writes to a full pipe.
     os._exit(status)
 
