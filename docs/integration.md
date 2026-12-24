@@ -16,7 +16,7 @@ python3 -c 'from gi.repository import Gio'
 ~/quickshell-launcher/bin/quickshell-launcher status
 ```
 
-The first command prints one path per program, the second prints nothing, and the last prints `stopped`. The [README](../README.md#requirements) says which feature needs which program.
+The first command prints one path per program, the second prints nothing, and the last prints `stopped`. The [technical reference](../TECHNICAL.md#requirements-by-feature) says which feature needs which program.
 
 ## How the launcher behaves
 

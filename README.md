@@ -1,30 +1,26 @@
-# Quickshell launcher
+# Quickshell Launcher
 
-A keyboard-driven launcher for Hyprland. It starts applications, finds files, clipboard entries and Git repositories, calculates, converts currencies and units, and runs desktop and power actions from one search box. It is built for the author's desktop, so some actions call that setup's own scripts and programs.
+A keyboard-driven launcher for Hyprland. Start applications, find files, search clipboard entries and Git repositories, calculate, convert currencies and units, and run desktop and power actions from one search box.
+
+Application launch, file search, web search, calculator, and currency and unit conversions work out of the box with the AppImage. Quick actions appear only when their program or your own script exists on your system, and clipboard history reads an external clipboard tracker's database.
+
+The launcher was used from source on one Arch Linux desktop with Hyprland. The AppImage has been tested only in a clean Ubuntu 24.04 container and an isolated Hyprland session without a display, not on a real desktop yet.
+
+**[Quick start](#quick-start)** · [General usage](#general-usage) · [Hyprland setup](docs/integration.md) · [Technical reference](TECHNICAL.md) · [Development](DEVELOPMENT.md)
+
+## Main Window
+
+![Main window listing seven menus above installed applications](docs/images/main.png)
+
+All images are offscreen renders of the real interface with made-up data.
 
 ## Quick start
 
-You need a running Hyprland session. To use the launcher without a checkout and without its packages, [install the AppImage](#install-the-appimage). To run it from a checkout, you need the [required packages](#requirements) and nothing to install. From the root directory of the checkout:
+### Install the AppImage
 
-```bash
-bin/quickshell-launcher toggle
-```
+You need x86-64 Linux with glibc 2.39 or newer, a Wayland compositor with layer-shell support, OpenGL drivers, `bash` and `util-linux`. Only Hyprland is tested. The AppImage bundles Quickshell 0.3.2, Qt 6.12.1, Python 3.12 with PyGObject, `fzf`, `fd`, `qalc`, `wl-copy` and the interface font. Your system provides `xdg-open`, your terminal and any programs that quick actions start.
 
-The first call starts the launcher in the background and opens it. Type a part of an application's name, choose with the arrow keys and press Enter to start it. The same command closes the window again.
-
-To end the background process:
-
-```bash
-bin/quickshell-launcher stop
-```
-
-To put the launcher on a key, next to Wofi or in its place, follow [Use the launcher in Hyprland](docs/integration.md). That guide also covers the way back.
-
-## Install the AppImage
-
-The AppImage is one file for x86-64 Linux with glibc 2.39 or newer. It contains Quickshell, Qt, Python, `fzf`, `fd`, `qalc`, `wl-copy` and the interface font. Your computer provides the Wayland session, the OpenGL drivers, `bash` and `util-linux`, and the programs that the launcher only starts, such as `xdg-open` and your terminal.
-
-Download `Quickshell_Launcher-0.1.0-x86_64.AppImage` and its `.sha256` file from the releases. In the download folder, run:
+Download `Quickshell_Launcher-0.1.0-x86_64.AppImage` and its `.sha256` file from the releases. Skip the large `.tar` file unless you need dependency sources. In the download folder, run:
 
 ```bash
 sha256sum -c Quickshell_Launcher-0.1.0-x86_64.AppImage.sha256
@@ -33,93 +29,79 @@ chmod +x Quickshell_Launcher-0.1.0-x86_64.AppImage
 ~/.local/bin/quickshell-launcher toggle
 ```
 
-`--install` unpacks the launcher for your user, without `sudo`, and adds the command `~/.local/bin/quickshell-launcher`. That command opens the launcher faster than the AppImage file, so use it for the key. Run `--install` of a newer AppImage to update, and `quickshell-launcher --uninstall` to remove the launcher. Your histories, caches and settings stay.
+`--install` unpacks the launcher for your user without `sudo` and creates `~/.local/bin/quickshell-launcher`. That command opens faster than running the AppImage file each time. If FUSE fails, run `--appimage-extract-and-run --install` once, then use `~/.local/bin/quickshell-launcher`.
 
-The AppImage also works without the installation and takes the same [commands](#commands). If it reports a problem with FUSE, run it once with `--appimage-extract-and-run --install`.
+### Run from a local checkout
 
-To open the launcher with a key, add these lines to your `hyprland.lua`, with a combination that is free. Hyprland then also starts the launcher at login:
+Without the AppImage, install Quickshell 0.3 with `qs` on Qt 6.9 or newer, Python 3.12 or newer with PyGObject, `fzf` 0.68.0 or newer, and `fd` or `fdfind`, plus optional `qalc` and `wl-copy`. See [requirements by feature](TECHNICAL.md#requirements-by-feature). From the checkout root, run:
 
-```lua
-QUICKSHELL_LAUNCHER = { repository = os.getenv("HOME") .. "/.local", keys = "SUPER + SPACE" }
-dofile(os.getenv("HOME") .. "/.local/share/quickshell-launcher/app/usr/share/quickshell-launcher/hypr/launcher.lua")
+```bash
+bin/quickshell-launcher toggle
 ```
 
-## What it does
+### First search and stopping
 
-The empty launcher lists seven menus above the applications. The menus you used last come first. Typing there searches only the applications.
+1. The first `toggle` starts the background process and opens the window.
+2. Type part of an application's name, pick a row with the arrow keys and press Enter to start it.
+3. Press Escape or run `toggle` again to close the window. The launcher stays running in the background so the next opening is fast.
+4. Run `~/.local/bin/quickshell-launcher stop` or `bin/quickshell-launcher stop` to end the launcher and its helper.
+
+To bind a key in Hyprland, next to the launcher you use now or in its place, follow [Use the launcher in Hyprland](docs/integration.md). It covers Super + Space, login startup and removal.
+
+## General usage
+
+The empty window lists up to seven menus above your applications, ordered with the most recently used menus first. Typing on the main screen searches only applications. Press Enter or click to activate a row, Tab to complete, and Escape to go back or close.
+
+> [!WARNING]
+> Shut down, restart and log out run on one press of Enter or one click without a confirmation prompt. The only pause is the 0.2-second hide delay and any delay in your own power script.
 
 | Menu | What it does |
 | --- | --- |
-| Find files and directories | Searches file and directory names, and lists recent paths while the search is empty |
-| Search the web | Opens a DuckDuckGo search in the default browser |
-| Convert currencies and units | Converts expressions such as `10 CHF to EUR` and copies the result |
-| Calculate | Shows the result while you type and copies it |
-| Clipboard history | Searches earlier text entries and copies one again |
-| Repositories | Opens a Git repository or worktree in Neovim |
-| Quick actions | Takes screenshots, picks a color, toggles notifications, Waybar and mute, locks the screen and runs power actions |
+| Find files and directories | Searches names in your home directory and lists recent paths while empty |
+| Search the web | Opens a DuckDuckGo search in your default browser |
+| Convert currencies and units | Converts expressions such as `10 CHF to EUR` or `10 kg to lb` and copies the result |
+| Calculate | Evaluates math expressions while you type and copies the result |
+| Clipboard history | Searches earlier text entries in `~/.clipboard.sqlite` and copies one again |
+| Repositories | Opens a Git repository or worktree in Kitty with Neovim |
+| Quick actions | Runs available desktop, audio, screenshot and power actions, hiding entries whose program or script is missing |
 
-Enter or a click runs the selected entry, Tab completes, and Escape goes back or closes the window.
+### Find files and directories
 
-> [!WARNING]
-> Shut down, restart and log out run on one key press, without a question. The only pause is the delay in the power script of the desktop.
+![File search results for the query rep showing matching files and directories](docs/images/files.png)
 
-## Requirements
+Press Tab to complete a path, or list extra search directories in `~/.config/quickshell-launcher/search-roots`.
 
-The AppImage brings Quickshell, Python, `fzf`, `fd`, `qalc` and `wl-copy`. A checkout needs all of these.
+### Convert currencies and units
 
-Always needed:
+![Conversion categories listing Currency, Weight, Length, Temperature, Volume, Time, Area, Speed and Data size](docs/images/conversions.png)
 
-- Hyprland, or another Wayland compositor with layer-shell support. Only Hyprland is tested.
-- Quickshell 0.3 with its `qs` command, on Qt 6.9 or newer. Tested with 0.3.2 and Qt 6.12.
-- Python 3 with PyGObject.
-- `fzf` for every search.
+Choose a category or type an amount and unit directly. Enter copies the result.
 
-Needed by single features:
+### Calculate
 
-| Feature | Programs |
-| --- | --- |
-| File search and repositories | `fd` |
-| Opening files, folders and web searches | `xdg-open`, Dolphin for folders |
-| Opening repositories | Kitty and Neovim |
-| Terminal applications | `$TERMINAL`, or Kitty if it is not set |
-| Calculator and unit conversion | `qalc` from Qalculate |
-| Copying | `wl-copy` |
-| Clipboard history | A clipboard tracker that writes `~/.clipboard.sqlite` |
-| Quick actions | `hyprpicker`, `swaync-client`, `wpctl` |
-| Screenshots, Waybar and power actions | `screenshot.py` and `toggle_waybar.sh` in `~/.config/hypr/scripts/`, `power_action.sh` in `~/.config/waybar/scripts/` |
+![Calculator evaluating 6*10 and showing = 60](docs/images/calculator.png)
 
-File search covers the home directory. To search other places, list one directory per line in `~/.config/quickshell-launcher/search-roots`. Without that file the launcher reads `~/.config/wofi/search-roots`, if it exists.
+Arithmetic and math functions update as you type, and Enter copies the result.
 
-## Commands
+### Update and remove
 
-| `bin/quickshell-launcher …` | Effect |
-| --- | --- |
-| `toggle [monitor]` | Opens the launcher on this monitor, or closes it |
-| `open [monitor]` | Opens the launcher, or moves it to this monitor |
-| `close` | Closes the window; the launcher keeps running |
-| `start` | Starts the launcher in the background without opening it |
-| `stop` | Ends the launcher and its helper |
-| `status` | Prints `running` or `stopped`, with exit status 0 or 1 |
-| `refresh-data` | Downloads the currency rates and rebuilds the file index |
-| `import-wofi` | Copies histories and caches of the Wofi launcher, once |
+To update, download a newer AppImage and run `--install`. If the launcher is running, it replaces the files and restarts automatically.
 
-`toggle` and `open` start the launcher when it does not run.
+To remove the installed AppImage, run `~/.local/bin/quickshell-launcher --uninstall`. Histories, caches and settings remain on disk. See [Remove it](docs/integration.md#remove-it) to also remove Hyprland bindings and stored data.
 
-## Privacy
+## Limits and privacy
 
-Clipboard text is held only while the launcher is open, and it is never written to a log or a state file. The launcher goes online only to download currency rates; a web search opens in your browser.
+The launcher keeps clipboard text in memory only while the window is open and never writes it to logs or state files. Currency rate downloads are the launcher's only network request. Web searches open DuckDuckGo in your browser.
 
-## Known limits
+- Wi-Fi control is not included.
+- Clicking outside the window does not close it.
+- The launcher stays in memory while closed until you run `stop`.
+- Folders open in Dolphin and repositories open in Kitty with Neovim.
+- Quick actions wait up to two seconds for the window to hide; if it stays open, the launcher skips the action and notifies you. Reopening the launcher right after choosing a screenshot or color picker leaves it on screen.
+- Non-UTF-8 file names show `?` in place of invalid bytes. Pressing Enter on the row still opens the file.
 
-- Wi-Fi control is not part of the launcher.
-- A click outside the window does not close it.
-- The launcher stays in memory while it is closed. `stop` ends it.
-- A file whose name is not valid UTF-8 can be found but not opened.
-- A quick action starts only once the window is hidden. If the window does not close within two seconds, the action is not run and a notification says so.
-- If you open the launcher again right after choosing a screenshot or the color picker, it is on screen when that action starts.
-
-To work on the launcher, see [DEVELOPMENT.md](DEVELOPMENT.md).
+See [TECHNICAL.md](TECHNICAL.md) for all commands, environment variables, custom quick-action scripts and troubleshooting, and [DEVELOPMENT.md](DEVELOPMENT.md) to work on the launcher.
 
 ## License
 
-Quickshell Launcher is [MIT licensed](LICENSE).
+Quickshell Launcher is [MIT licensed](LICENSE). Third-party software in the AppImage keeps its own licenses, listed in [packaging/THIRD_PARTY.md](packaging/THIRD_PARTY.md).
