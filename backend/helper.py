@@ -136,6 +136,9 @@ class Session:
         self.scan = Cancellation(stopping)
         self.scan_started = False
         self.answered_index = index_signature()  # Of the file index the newest file rows came from.
+        self.awaits_index = False  # Whether rows that announce a build were sent since the last one ended.
+        self.index_requested = False  # Whether a query has started a build.
+        self.index_error = ""  # Of the last build that failed.
 
     def cancel(self):
         self.query.set()
@@ -320,9 +323,28 @@ class Helper:
             rows, tone = [Suggestion("message", "Search unavailable", str(error))], "error"
         with self.lock:
             # A newer query, a close and a newer session all cancel under the same lock.
-            if not cancelled.is_set() and self.stream.send("rows", session=session.number, gen=generation,
-                                                           rows=[row_message(row, tone) for row in rows]):
+            if cancelled.is_set():
+                return
+            if rows[-1] == engine.BUILDING_INDEX:
+                rows[-1] = self.missing_index(session)
+            if self.stream.send("rows", session=session.number, gen=generation,
+                                rows=[row_message(row, tone) for row in rows]):
                 session.rows = rows
+
+    def missing_index(self, session):
+        """Return the row for an index that cannot be used, with a build behind it if it promises one.
+
+        A query starts at most one build per opening, and none after a failed one: every key asks
+        again, and so does the end of every build.
+        """
+        if "index" not in self.running:
+            if session.index_error or session.index_requested:
+                reason = session.index_error or "The file index is missing or out of date"
+                return Suggestion("message", "File suggestions unavailable", f"Reopen to try again · {reason}")
+            session.index_requested = True
+            self.start_job("index", self.refresh_index, self.index_refreshed)
+        session.awaits_index = True
+        return engine.BUILDING_INDEX
 
     def run_activation(self, activation, suggestion, mode):
         if self.abandoned.is_set():
@@ -434,10 +456,19 @@ class Helper:
         return False
 
     def index_refreshed(self, changed, error):
+        session = self.session
+        # Rows that announce a build are asked again however it ended, or they would stay.
+        awaited = session and session.awaits_index
+        if session:
+            session.awaits_index = False
         if error:
+            if session:
+                session.index_error = str(error)
             self.send_status(str(error), "error")
-        elif changed or self.session and index_signature() != self.session.answered_index:
-            # The second case: another process built it before this job looked, but after the rows were sent.
+        elif session and index_signature() != session.answered_index:
+            # Another process built it before this job looked, but after the rows were sent.
+            changed = True
+        if changed or awaited:
             self.stream.send("changed", modes=["files"])
 
     def rates_refreshed(self, result, error):

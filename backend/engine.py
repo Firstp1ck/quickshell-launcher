@@ -1007,6 +1007,10 @@ def conversion_suggestions(query, rates, status, cancelled):
     return result
 
 
+# The engine only knows that the index is not usable; the helper sees to it that this row is true.
+BUILDING_INDEX = Suggestion("message", "Building file suggestions…", "The background file index will appear shortly")
+
+
 class SearchEngine:
     def __init__(self, applications=()):
         self.set_applications(applications)
@@ -1068,7 +1072,7 @@ class SearchEngine:
         if mode == "files":
             rows = [path_suggestion(path) for path in (recent_paths() if not text else file_results(text, cancelled, self.check_paths))]
             if not index_is_current():
-                rows.append(Suggestion("message", "Building file suggestions…", "The background file index will appear shortly"))
+                rows.append(BUILDING_INDEX)
             elif not text and not rows:
                 rows.append(Suggestion("message", "Type a fuzzy file or directory name", "For example: report or wfln"))
             return rows

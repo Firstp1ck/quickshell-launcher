@@ -129,6 +129,82 @@ os._exit(helper.workers["index"].thread.is_alive())
 """
 
 
+LOST_INDEX = """
+import os, sys, threading, time
+from pathlib import Path
+from backend import helper as module
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace
+trace = Trace()
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+helper.start()
+def ask(generation):
+    helper.query({"op": "query", "session": 1, "gen": generation, "mode": "files", "text": "reporttxt"})
+    reached("query")
+def reached(worker):
+    done = threading.Event()
+    helper.workers[worker].submit(done.set)
+    assert done.wait(10)
+"""
+
+
+# The opening finds the index in order, and it vanishes before that job has ended.
+LOST_BEHIND_THE_LOOK = LOST_INDEX + """
+look, looked, resume = module.engine.index_needs_refresh, threading.Event(), threading.Event()
+def slow_look():
+    result = look()
+    looked.set()
+    assert resume.wait(10)
+    return result
+module.engine.index_needs_refresh = slow_look
+helper.open({"op": "open", "session": 1})
+assert looked.wait(10)
+(Path(sys.argv[1]) / "files.index").unlink()
+ask(1)
+module.engine.index_needs_refresh = look
+resume.set()
+reached("index")
+build, gate = module.engine.refresh_file_index, threading.Event()
+def held_build(cancelled):
+    assert gate.wait(10)
+    return build(cancelled)
+module.engine.refresh_file_index = held_build
+ask(2)
+gate.set()
+reached("index")
+ask(3)
+os._exit(0)
+"""
+
+
+# The caller holds the lock of the index, as another process that builds it does.
+SHORT_WAIT = LOST_INDEX + """
+module.INDEX_WAIT_LIMIT = 1
+helper.open({"op": "open", "session": 1})
+ask(1)
+reached("index")
+ask(2)
+os._exit(0)
+"""
+
+
+FAILURE_AFTER_THE_CLOSE = LOST_INDEX + """
+helper.open({"op": "open", "session": 1})
+reached("index")
+(Path(sys.argv[1]) / "files.index").unlink()
+gate = threading.Event()
+def failing_build(cancelled):
+    assert gate.wait(10)
+    raise ValueError("no build")
+module.engine.refresh_file_index = failing_build
+ask(1)
+helper.close({"op": "close", "session": 1})
+gate.set()
+reached("index")
+os._exit(0)
+"""
+
+
 # A close waits for the lock, so the point behind it is handled only after the release.
 HELD_LOCK = """
 import os, threading, time
@@ -810,6 +886,149 @@ class IndexTests(QuietTestCase):
         helper = self.start()
         helper.open()
         helper.wait(event="status", text="Invalid search root: /does/not/exist", tone="error")
+
+
+class LostIndexTests(QuietTestCase):
+    """The index stops being usable while the window is open, after the opening has looked at it."""
+
+    BUILDING = {"kind": "message", "title": "Building file suggestions…",
+                "detail": "The background file index will appear shortly"}
+    FAILING_BUILD = "#!/bin/sh\necho start >> \"$FAKE_CAPTURE/builds\"\nexit 1\n"
+
+    def unavailable(self, reason):
+        return {"kind": "message", "title": "File suggestions unavailable", "detail": f"Reopen to try again · {reason}"}
+
+    def open_and_build(self):
+        """Open with an old index; its announced build proves that the opening's own look is over."""
+        self.hold()
+        os.utime(self.cache / "files.index", (0, 0))
+        helper = self.start()
+        helper.open()
+        helper.wait(event="changed", modes=["files"])
+        return helper
+
+    def lose_index(self):
+        (self.cache / "files.index").unlink()
+
+    def use_other_roots(self, *roots):
+        write_text(self.config / "quickshell-launcher/search-roots", "".join(f"{root}\n" for root in roots))
+
+    def test_an_index_that_vanished_is_built_and_announced(self):
+        helper = self.open_and_build()
+        self.lose_index()
+        surprise = write_text(self.home / "zigzag-surprise.md", "")
+        self.hold("index")
+        since = len(helper.events)
+        for text in ("zig", "zigzag", "zigzag-surprise"):
+            self.assertEqual(helper.query("files", text), [self.BUILDING])
+        self.wait_held("fd", "index", count=2)
+        begin = time.monotonic()
+        self.assertEqual(titles(helper.query("calculator", "6*10")), ["= 60"])
+        self.assertEqual(helper.query("files", "zigzag-surprise"), [self.BUILDING])
+        self.assertLess(time.monotonic() - begin, 1)
+        self.release("index")
+        helper.wait(since, event="changed", modes=["files"])
+        self.assertEqual([row.get("detail") for row in helper.query("files", "zigzag-surprise")], [str(surprise)])
+        self.assertEqual(helper.activate(0), CLOSE)
+        self.assertEqual(self.intents()[0]["argv"], ["xdg-open", str(surprise)])
+        self.assertEqual(len(self.held("fd", "index")), 2)
+
+    def test_an_index_for_edited_search_roots_is_built_and_announced(self):
+        helper = self.open_and_build()
+        other = write_text(self.root / "elsewhere/zigzag-surprise.md", "")
+        self.use_other_roots(other.parent)
+        since = len(helper.events)
+        self.assertEqual(helper.query("files", "zigzag-surprise"), [self.BUILDING])
+        helper.wait(since, event="changed", modes=["files"])
+        self.assertEqual([row.get("detail") for row in helper.query("files", "zigzag-surprise")], [str(other)])
+
+    def test_a_second_loss_waits_for_the_next_opening(self):
+        helper = self.open_and_build()
+        self.lose_index()
+        since = len(helper.events)
+        self.assertEqual(helper.query("files", "report"), [self.BUILDING])
+        helper.wait(since, event="changed", modes=["files"])
+        self.lose_index()
+        for text in ("report", "reporttxt"):
+            self.assertEqual(helper.query("files", text),
+                             [self.unavailable("The file index is missing or out of date")])
+        self.assertEqual(len(self.held("fd", "index")), 2)
+        since = len(helper.events)
+        helper.open()
+        helper.wait(since, event="changed", modes=["files"])
+        self.assertEqual(titles(helper.query("files", "reporttxt")), ["File: report.txt"])
+        self.assertEqual(len(self.held("fd", "index")), 3)
+
+    def test_a_failed_build_is_named_and_not_repeated_until_the_next_opening(self):
+        helper = self.open_and_build()
+        self.fake_programs("fd", script=self.FAILING_BUILD)
+        self.lose_index()
+        since = len(helper.events)
+        self.assertEqual(helper.query("files", "report"), [self.BUILDING])
+        status = helper.wait(since, event="status", tone="error")["text"]
+        self.assertIn("returned non-zero exit status 1", status)
+        helper.wait(since, event="changed", modes=["files"])
+        for text in ("r", "re", "report", ""):
+            self.assertEqual(helper.query("files", text), [self.unavailable(status)])
+        builds = self.capture / "builds"
+        self.assertEqual(len(builds.read_text().splitlines()), 1)
+        since = len(helper.events)
+        helper.open()
+        helper.wait(since, event="status", tone="error")
+        self.assertEqual(helper.query("files", "report"), [self.unavailable(status)])
+        self.assertEqual(len(builds.read_text().splitlines()), 2)
+
+    def test_a_missing_fd_is_named_below_the_recent_paths(self):
+        write_text(self.state / "path-history.json", json.dumps({str(self.report): 1}))
+        self.lose_index()
+        programs = self.root / "only fzf"
+        programs.mkdir()
+        (programs / "fzf").symlink_to(shutil.which("fzf"))
+        os.environ["PATH"] = str(programs)
+        helper = self.start()
+        helper.open()
+        reason = "File indexing requires fd or fdfind"
+        helper.wait(event="status", text=reason, tone="error")
+        rows = helper.query("files")
+        self.assertEqual(titles(rows[:-1]), ["File: report.txt"])
+        self.assertEqual(rows[-1], self.unavailable(reason))
+
+    def test_edited_search_roots_that_are_invalid_are_named(self):
+        helper = self.open_and_build()
+        self.use_other_roots("/does/not/exist")
+        since = len(helper.events)
+        self.assertEqual(helper.query("files", "report"), [self.BUILDING])
+        helper.wait(since, event="changed", modes=["files"])
+        self.assertEqual(helper.query("files", "report"), [self.unavailable("Invalid search root: /does/not/exist")])
+        # The index still fits the roots it was built for.
+        self.use_other_roots(self.home)
+        self.assertEqual(titles(helper.query("files", "reporttxt")), ["File: report.txt"])
+
+    def test_a_failure_after_the_close_is_not_announced(self):
+        events = self.run_script(FAILURE_AFTER_THE_CLOSE)
+        self.assertEqual([event["event"] for event in events], ["ready", "rows", "rows"])
+        self.assertEqual(events[2]["rows"], [self.BUILDING])
+
+    def test_a_loss_between_the_look_and_the_end_of_the_job_is_announced(self):
+        events = self.run_script(LOST_BEHIND_THE_LOOK)
+        self.assertEqual([event["event"] for event in events], ["ready", "rows", "rows", "changed", "rows", "changed", "rows"])
+        self.assertEqual([titles(event["rows"]) for event in events if event.get("gen")],
+                         [["Building file suggestions…"]] * 2 + [["File: report.txt"]])
+
+    def test_the_end_of_the_wait_for_another_process_is_named(self):
+        self.lose_index()
+        with engine.open_lock(self.cache / "files.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            events = self.run_script(SHORT_WAIT)
+        self.assertEqual([event["event"] for event in events], ["ready", "rows", "rows", "status", "changed", "rows"])
+        self.assertEqual(events[2]["rows"], [self.BUILDING])
+        self.assertEqual(events[5]["rows"], [self.unavailable("The file index is still being built")])
+
+    def run_script(self, script):
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(self.cache)], cwd=PROJECT,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return [json.loads(line) for line in result.stdout.splitlines()]
 
 
 class GonePathTests(QuietTestCase):
