@@ -75,6 +75,43 @@ os._exit(rates.thread.is_alive())
 """
 
 
+# The gate keeps the helper's own first look at the index back, until another process has built it.
+INDEX_BUILT_ELSEWHERE = """
+import os, sys, threading, time
+from pathlib import Path
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace
+from tests.support import file_index
+trace = Trace()
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+helper.start()
+gate = threading.Event()
+helper.workers["index"].submit(gate.wait, 10)
+home, cache, moment = (*map(Path, sys.argv[1:3]), sys.argv[3])
+built = lambda: file_index(cache, [home / "report.txt"], [home])
+if moment == "between the two files":
+    (cache / "files.index").write_bytes(b"")
+helper.open({"op": "open", "session": 1})
+if moment == "during the search":
+    search = helper.search.suggestions
+    def suggestions(*arguments):
+        rows = search(*arguments)
+        built()
+        gate.set()
+        helper.workers["index"].finish(time.monotonic() + 10)
+        return rows
+    helper.search.suggestions = suggestions
+if moment != "no query":
+    helper.query({"op": "query", "session": 1, "gen": 1, "mode": "files", "text": "report"})
+helper.workers["query"].finish(time.monotonic() + 10)
+if moment in ("after the answer", "between the two files"):
+    built()
+gate.set()
+helper.workers["index"].finish(time.monotonic() + 10)
+os._exit(helper.workers["index"].thread.is_alive())
+"""
+
+
 # A close waits for the lock, so the point behind it is handled only after the release.
 HELD_LOCK = """
 import os, threading, time
@@ -682,6 +719,33 @@ class IndexTests(QuietTestCase):
         helper.wait(event="changed", modes=["files"])
         self.assertEqual(titles(helper.query("files", "reporttxt")), ["File: report.txt"])
         self.assertEqual(len(self.held("fd", "index")), 1)
+
+    def test_index_finished_elsewhere_before_the_first_look_is_announced(self):
+        index, roots = self.cache / "files.index", self.cache / "files-roots.json"
+        for moment, order in (("after the answer", ["rows", "changed"]),
+                              ("between the two files", ["rows", "changed"]),
+                              ("during the search", ["changed", "rows"])):
+            with self.subTest(moment):
+                index.unlink()
+                roots.unlink()
+                events = self.run_index_script(moment)
+                self.assertEqual([event["event"] for event in events], ["ready", "rows", *order])
+                self.assertEqual(titles(next(event for event in events if event.get("gen") == 1)["rows"]),
+                                 ["Building file suggestions…"])
+                self.assertEqual(next(event for event in events if event["event"] == "changed")["modes"], ["files"])
+
+    def test_unchanged_index_is_not_announced(self):
+        for moment, gens in (("no query", [0]), ("nothing built", [0, 1])):
+            with self.subTest(moment):
+                events = self.run_index_script(moment)
+                self.assertEqual([event.get("gen") for event in events], [None, *gens])
+
+    def run_index_script(self, moment):
+        result = subprocess.run([sys.executable, "-B", "-c", INDEX_BUILT_ELSEWHERE, str(self.home), str(self.cache),
+                                 moment], cwd=PROJECT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return [json.loads(line) for line in result.stdout.splitlines()]
 
     def test_failed_build_is_reported(self):
         write_text(self.config / "quickshell-launcher/search-roots", "/does/not/exist\n")

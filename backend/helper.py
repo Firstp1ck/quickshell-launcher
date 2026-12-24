@@ -140,9 +140,15 @@ class Session:
 def file_signature(path):
     try:
         status = path.stat()
-        return status.st_mtime_ns, status.st_size
+        return status.st_ino, status.st_mtime_ns, status.st_size
     except OSError:
         return None
+
+
+def index_signature():
+    # A build replaces this file last, so it also tells a finished build from one that has only
+    # replaced the index itself.
+    return file_signature(resolve_paths().file_index_roots)
 
 
 def row_message(suggestion, tone=None):
@@ -167,6 +173,7 @@ class Helper:
         self.running = set()  # Kinds of background jobs.
         self.rates_announced = False
         self.signatures = {}
+        self.answered_index = None  # The signature of the file index the newest file rows came from.
         self.search = None
         self.workers = {name: Worker(name) for name in
                         ("query", "actions", "applications", "index", "rates", "scan")}
@@ -215,6 +222,7 @@ class Helper:
             self.search.rate_status = "cached"
             self.answer(session, 0, "main", "", session.query)
             self.reload_rates()
+            self.answered_index = index_signature()
             if self.cache_changed(resolve_paths().repo_cache):
                 self.search.repositories = engine.cached_repositories()
             self.start_job("applications", apps.list_applications, self.applications_listed)
@@ -261,6 +269,9 @@ class Helper:
         if cancelled.is_set():
             return
         tone = None
+        if mode == "files":
+            # Before the search, so a build that ends during it is noticed as well.
+            self.answered_index = index_signature()
         try:
             rows = self.search.suggestions(text, cancelled, mode) or [Suggestion("message", "No fuzzy matches")]
         except Exception as error:
@@ -360,7 +371,8 @@ class Helper:
     def index_refreshed(self, changed, error):
         if error:
             self.send_status(str(error), "error")
-        elif changed:
+        elif changed or index_signature() != self.answered_index:
+            # The second case: another process built it before this job looked, but after the rows were sent.
             self.stream.send("changed", modes=["files"])
 
     def rates_refreshed(self, result, error):
