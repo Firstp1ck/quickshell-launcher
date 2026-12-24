@@ -12,6 +12,7 @@ unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST
 START_SECONDS=5
 CALL_SECONDS=5
 END_SECONDS=4
+KILL_GRACE=0.5
 
 usage() {
     cat <<'EOF'
@@ -122,18 +123,27 @@ start() {
     trap - EXIT
 }
 
+# Print the time in microseconds. Some locales write the fraction after a comma.
+microseconds() { printf '%s' "${EPOCHREALTIME//[!0-9]/}"; }
+
 # End the instance, also one that still loads or answers no calls. Only qs can tell when none is left: it reports a
-# failed connection with the same status as a missing instance, so the output decides.
+# failed connection with the same status as a missing instance, so status and output decide together.
 stop() {
-    local deadline=$((SECONDS + CALL_SECONDS)) answer status
-    while ((SECONDS < deadline)); do
+    local deadline=$(($(microseconds) + CALL_SECONDS * 1000000)) left output status answer="" name none
+    # qs quotes the path as Qt does.
+    name=${config//\\/\\\\}
+    none="No running instances for \"${name//\"/\\\"}\""
+    while left=$((deadline - $(microseconds))) && ((left > 0)); do
         status=0
-        answer=$(timeout "$((deadline - SECONDS))" qs kill -p "$config" 2>&1 </dev/null 9>&-) || status=$?
-        [[ $answer != *"No running instances"* ]] || return 0
+        # The exponent keeps the fraction free of the decimal sign of the locale.
+        output=$(timeout -k "$KILL_GRACE" "${left}e-6" qs kill -p "$config" 2>&1 </dev/null 9>&-) || status=$?
+        # Warnings of qs can stand before it.
+        if ((status == 255)) && [[ $output == *"$none" ]]; then return 0; fi
         ((status != 127)) || fail "qs was not found"
+        [[ -z $output ]] || answer=$output
         sleep 0.05
     done
-    fail "the launcher still runs after $CALL_SECONDS s"
+    fail "the launcher still runs after $CALL_SECONDS s, as far as qs can tell${answer:+: $answer}"
 }
 
 command=${1:-}

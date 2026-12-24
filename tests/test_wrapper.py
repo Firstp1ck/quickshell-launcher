@@ -22,7 +22,9 @@ SYSTEM_FLATPAK = "/var/lib/flatpak/exports/share"
 # The file `instance` says "open" or "closed" while an instance runs. With `loading`, one is there but has no
 # launcher target yet, which the real qs reports with status 0. With `slow`, the detached process is there, but it
 # registers its instance only later, and the caller waits for that as the real one does. With `hang`, the instance
-# answers no call but ends when it is told to; with `frozen`, it does not even do that. The number in `ending` says how
+# answers no call but ends when it is told to; with `frozen`, it does not even do that, and with
+# `deaf`, qs itself ignores the signal that ends it. `odd` holds a status and a text that qs answers instead of ending the
+# instance. The number in `ending` says how
 # many more times qs still finds an instance that was told to end and cannot reach it.
 FAKE_QS = f"""#!{sys.executable} -B
 import fcntl, json, os, pathlib, signal, sys, time
@@ -55,8 +57,14 @@ if "ipc" in arguments:
             instance.write_text({{"open": "open", "close": "closed",
                                   "toggle": "closed" if state == "open" else "open"}}[function])
 elif "kill" in arguments:
-    if (root / "frozen").exists():
+    if (root / "deaf").exists():
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if (root / "frozen").exists() or (root / "deaf").exists():
         time.sleep(30)
+    if (root / "odd").exists():
+        status, text = (root / "odd").read_text().split(" ", 1)
+        print(text)
+        sys.exit(int(status))
     left = [name for name in ("instance", "loading") if (root / name).exists()]
     ending = root / "ending"
     if ending.exists() and not left:
@@ -275,6 +283,40 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual((status, output), (1, ""))
         self.assertIn("still runs after 5 s", errors)
         self.assertLess(time.monotonic() - begin, 8)
+
+    def test_stop_keeps_its_limit_when_qs_ignores_the_end_signal(self):
+        self.instance("closed")
+        (self.fake / "deaf").touch()
+        begin = time.monotonic()
+        status, output, errors = self.run_launcher("stop")
+        # 5 s, half a second until the kill, and room for a busy computer.
+        self.assertLess(time.monotonic() - begin, 6.5)
+        self.assertEqual((status, output), (1, ""))
+        self.assertIn("still runs after 5 s", errors)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_stop_believes_only_the_whole_diagnostic(self):
+        none = f'No running instances for "{CONFIG}"'
+        for odd in (f"0 {none}", f"1 {none}", '255 No running instances for "/other/shell.qml"',
+                    f'255 Could not open config file at "{CONFIG}"'):
+            with self.subTest(odd):
+                self.instance("closed")
+                (self.fake / "odd").write_text(odd)
+                status, output, errors = self.run_launcher("stop")
+                self.assertEqual((status, output), (1, ""))
+                self.assertIn(odd.split(" ", 1)[1], errors)
+                self.assertEqual(self.instance(), "closed")
+        (self.fake / "odd").write_text(f"255   WARN: The locale is not UTF-8.\n{none}")
+        self.assertEqual(self.run_launcher("stop"), (0, "", ""))
+
+    def test_stop_understands_a_quoted_path(self):
+        checkout = self.root / 'a "quoted" \\ checkout'
+        for name in ("bin/quickshell-launcher", "quickshell/launcher/shell.qml"):
+            (checkout / name).parent.mkdir(parents=True)
+            shutil.copy(PROJECT / name, checkout / name)
+        quoted = str(checkout / "quickshell/launcher/shell.qml").replace("\\", "\\\\").replace('"', '\\"')
+        (self.fake / "odd").write_text(f'255 No running instances for "{quoted}"')
+        self.assertEqual(self.run_launcher("stop", program=checkout / "bin/quickshell-launcher"), (0, "", ""))
 
     def test_a_monitor_name_is_never_an_option(self):
         self.instance("closed")
