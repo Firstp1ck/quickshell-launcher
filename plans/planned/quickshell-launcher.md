@@ -229,6 +229,22 @@ Verdict: acceptable after fixes, confidence 98/100. Sol rechecked the earlier fi
 | S6 | A test of the application list reads a pipe without a time limit. | Accepted. |
 | S7 | An activation waiting in the queue keeps the clipboard preview after the window closed. | Accepted: the queue holds the entry's number, not its preview. |
 
+### Interface and lifecycle (waves 2 and 3), round 1: GPT Sol, high, on `feat/launcher` at `b85437d`
+
+Verdict: acceptable after fixes, confidence 96/100. Sol ran the 122 offscreen checks, the 13 wrapper tests and lint, and rendered and looked at all 30 views; it ran no live test because the host was busy. Nine findings, all accepted; the fixes wait until wave 4 is merged, because both touch `App.qml` and the fixtures.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| I1 | A refresh in the background keeps the selected position, not the selected row; if a row above disappears, Enter starts the neighbour. | Accepted: the selection follows the same row to its new place, or goes to the first selectable row when that row is gone. |
+| I2 | After a change of mode the rows of the earlier mode stay until the new ones arrive (clipboard previews under "Search applications…"). | Accepted: the list is emptied at a change of mode, as the GTK frontend does; rows stay only for a refresh within one mode. |
+| I3 | The live tests send keys before they know the interface has applied the rows; a key can be dropped. A likely cause of the unexplained failure. | Accepted: keys wait for the interface's own timing point of that generation (wave 4), and for focus after showing or moving. |
+| I4 | Four live assertions can pass with the behavior broken (wrong generation, any changed pixel as "status updated", layer checked after the command, helper never seen alive before the kill). | Accepted. |
+| I5 | Live setup and assertions depend on files and timing outside the test (session files read while a compositor replaces them, icons assumed in the last viewport, a log read before it exists, helpers counted before ready). | Accepted. The orchestrator's `clear_home()` fix covers the shader cache part. |
+| I6 | Two recorded sequences hold what the helper cannot send (`none` for Enter on an application; `open` replayed before `ready`). | Accepted. |
+| I7 | Undo (Ctrl+Z) after reopening brings back text deleted in the earlier opening. | Accepted: the field's edit history ends with the opening; tested with real key edits. |
+| I8 | A start that times out can leave a detached instance that is not registered yet; a retry then starts a second one. | Accepted: a failed start ends what it started before the lock is released. |
+| I9 | A long tooltip near the bottom covers its own row and the status line (reproduced in the 480 × 360 render). | Accepted. |
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.
