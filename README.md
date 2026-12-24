@@ -93,3 +93,7 @@ Clipboard text is held only while the launcher is open, and it is never written 
 - If you open the launcher again right after choosing a screenshot or the color picker, it is on screen when that action starts.
 
 To work on the launcher, see [DEVELOPMENT.md](DEVELOPMENT.md).
+
+## License
+
+Quickshell Launcher is [MIT licensed](LICENSE).
