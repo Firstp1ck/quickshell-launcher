@@ -17,7 +17,6 @@ from bench.data import Data
 from tests.nested import session as nested
 from tests.support import PROJECT
 
-WORK = Path("/mnt/SSD_NVME_4TB/Development/Build/tmp")
 SKIPPED = 77
 REPETITIONS = {
     "quick": {"helper": {"starts": 3, "cold": 1, "rounds": 1, "repeats": 5},
@@ -60,9 +59,8 @@ def measure(mode):
     report = {"format": 1, "commit": commit(), "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "mode": mode, "versions": versions(), "load_before": os.getloadavg()[0]}
     missing = nested.missing_tools()
-    parent = WORK if WORK.is_dir() else None
     # The repository scan skips everything below a directory called tmp, so these lie in the checkout.
-    with (tempfile.TemporaryDirectory(prefix="launcher-bench-", dir=parent) as directory,
+    with (tempfile.TemporaryDirectory(prefix="launcher-bench-") as directory,
           tempfile.TemporaryDirectory(prefix=".bench-repositories-", dir=PROJECT) as repositories):
         directory = Path(directory)
         note(f"generating the data in {directory}")

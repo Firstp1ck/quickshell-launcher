@@ -11,7 +11,7 @@ import time
 from unittest import mock
 
 from backend.engine import find_fd
-from bench import helper_level, stats, window_level
+from bench import __main__ as command, helper_level, stats, window_level
 from bench.data import MENUS, Data, Sizes, generated_paths
 from bench.idle import wait_idle
 from bench.trace import TraceReader
@@ -128,6 +128,21 @@ sys.stdin.read()
         process.wait(5)
         with self.assertRaisesRegex(RuntimeError, "ended"):
             wait_idle(process.pid, timeout=1)
+
+
+class CommandTests(LauncherTestCase):
+    def test_the_data_lies_in_the_temporary_directory_of_the_environment(self):
+        class Generated(Exception):
+            """Ends the run before anything is measured."""
+        temporary = self.root / "chosen"
+        temporary.mkdir()
+        os.environ["TMPDIR"] = str(temporary)
+        # tempfile looks at the environment only once in a process.
+        with (mock.patch.object(tempfile, "tempdir", None),
+              mock.patch.object(command, "Data", side_effect=Generated) as data,
+              self.assertRaises(Generated)):
+            command.measure("quick")
+        self.assertEqual(data.call_args.args[0].parent, temporary)
 
 
 class HelperLevelTests(LauncherTestCase):
