@@ -584,11 +584,49 @@ def index_needs_refresh():
     return not 0 <= age <= 300
 
 
+# Older versions print whole lines in filter mode, whatever --accept-nth says, so no row would match.
+FZF_NEEDED = (0, 68)
+FZF_ENVIRONMENT = {"FZF_DEFAULT_OPTS": "", "FZF_DEFAULT_OPTS_FILE": ""}
+_FZF_VERSION = re.compile(rb"(\d+)\.(\d+)\S*")
+_fzf_versions = {}  # The match of _FZF_VERSION for each (path, identity of the file).
+
+
+def fzf_is_usable(cancelled=None):
+    """Raise ValueError unless a new enough fzf is on PATH; False only when cancelled.
+
+    Its version is read once per executable. After that only the file is looked at, so that a long-lived caller
+    notices an update without starting a process for every query.
+    """
+    executable = shutil.which("fzf")
+    if not executable:
+        raise ValueError("Fuzzy suggestions require fzf")
+    needed = "Fuzzy suggestions require fzf {}.{}.0 or newer".format(*FZF_NEEDED)
+    try:
+        status = os.stat(executable)
+        key = executable, status.st_dev, status.st_ino, status.st_mtime_ns, status.st_size
+        version = _fzf_versions.get(key)
+        if version is None:
+            answer = run_process([executable, "--version"], timeout=2, cancelled=cancelled, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, env={**os.environ, **FZF_ENVIRONMENT})
+            if answer is None:
+                return False
+            version = _FZF_VERSION.match(answer.stdout)
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    if version is None:
+        # Not remembered: the computer may only have been too busy to answer in time.
+        raise ValueError(f"{needed}; the version of {executable} could not be read")
+    _fzf_versions[key] = version
+    if tuple(map(int, version.groups())) < FZF_NEEDED:
+        raise ValueError(f"{needed}; found {version[0].decode(errors='replace')}")
+    return True
+
+
 def fuzzy_matches(query, *, path=None, values=None, payload=None, limit=20, cancelled=None, accept_nth=None):
     """Use fzf's actual ranking; stop obsolete searches and bound output/memory."""
-    if not shutil.which("fzf"):
-        raise ValueError("Fuzzy suggestions require fzf")
     cancelled = cancelled or threading.Event()
+    if not fzf_is_usable(cancelled):
+        return []
     args = ["fzf", "--read0", "--print0", "--no-color", "--filter", query]
     if path is not None:
         args += ["--scheme=path"]
@@ -596,7 +634,7 @@ def fuzzy_matches(query, *, path=None, values=None, payload=None, limit=20, canc
         args += ["--delimiter=\\t", "--nth=1"]
         if accept_nth is not None:
             args += [f"--accept-nth={accept_nth}"]
-    env = {**os.environ, "FZF_DEFAULT_OPTS": "", "FZF_DEFAULT_OPTS_FILE": ""}
+    env = {**os.environ, **FZF_ENVIRONMENT}
     input_file = path.open("rb") if path is not None else subprocess.PIPE
     try:
         process = subprocess.Popen(args, stdin=input_file, stdout=subprocess.PIPE,

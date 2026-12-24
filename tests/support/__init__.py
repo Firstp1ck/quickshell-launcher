@@ -37,6 +37,12 @@ time.sleep(30)
 """
 
 
+def fake_fzf(script, version="0.68.0"):
+    """Return a Python program that answers the question for its version and is the given one otherwise."""
+    shebang, code = script.split("\n", 1)
+    return f"{shebang}\nimport sys\nif sys.argv[1:] == ['--version']:\n    sys.exit(print('{version} (fake)'))\n{code}"
+
+
 def wait_until(probe, timeout=5, message="condition was not met in time"):
     """Return the first true result of probe, or fail at the deadline."""
     deadline = time.monotonic() + timeout

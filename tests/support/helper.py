@@ -19,7 +19,7 @@ from tests.support import PROJECT, LauncherTestCase, wait_until
 HELD_PROGRAM = f"""#!{sys.executable} -B
 import os, sys, time
 name, arguments = os.path.basename(sys.argv[0]), sys.argv[1:]
-kind = (arguments[arguments.index('--filter') + 1] if name == 'fzf' else
+kind = (arguments[arguments.index('--filter') + 1] if '--filter' in arguments else 'version' if name == 'fzf' else
         'scan' if '--prune' in arguments else 'index')
 capture = os.environ['FAKE_CAPTURE']
 with open(f'{{capture}}/{{name}}.log', 'a') as log:

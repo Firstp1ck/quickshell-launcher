@@ -20,7 +20,7 @@ from backend import engine
 from backend.actions import RecordingActions, actions_from_environment
 from backend.engine import SearchEngine, Suggestion, carry_out, decide
 from tests.support import (PROJECT, STUBBORN_PROGRAM, LauncherTestCase, clipboard_database, directory_contents,
-                           ecb_source, file_index, rate_cache, rate_source, recent_files, wait_until, write_text)
+                           ecb_source, fake_fzf, file_index, rate_cache, rate_source, recent_files, wait_until, write_text)
 
 
 MENUS = {"files", "web", "conversions", "calculator", "clipboard", "repos", "quick-actions"}
@@ -979,6 +979,75 @@ class CarryOutTests(EngineTestCase):
         self.assertEqual(len(self.intents()), 1)
 
 
+class FzfVersionTests(EngineTestCase):
+    NEEDED = "Fuzzy suggestions require fzf 0.68.0 or newer; "
+    # Answers like an older fzf: whole lines, whatever --accept-nth says. Counts how often its version was asked.
+    PROGRAM = f"""#!{sys.executable} -B
+import os, sys
+if sys.argv[1:] == ['--version']:
+    with open(os.environ['FAKE_CAPTURE'] + '/versions', 'a') as log:
+        log.write('asked\\n')
+    sys.exit(print('VERSION'))
+sys.stdout.write(sys.stdin.read())
+"""
+
+    def install(self, version):
+        return self.fake_programs("fzf", script=self.PROGRAM.replace("VERSION", version)) / "fzf"
+
+    def asked(self):
+        return len((self.capture / "versions").read_text().splitlines())
+
+    def assert_refused(self, message, count=1):
+        for _ in range(count):
+            with self.assertRaises(ValueError) as refusal:
+                self.search.suggestions("beta", mode="main")
+            self.assertEqual(str(refusal.exception), message)
+
+    def setUp(self):
+        super().setUp()
+        self.search = SearchEngine([("b.desktop", "beta", "", "")])
+
+    def test_an_older_version_is_named_instead_of_finding_nothing(self):
+        for version, found in (("0.67.0 (abc)", "0.67.0"), ("0.60 (debian)", "0.60"), ("0.9.9", "0.9.9")):
+            with self.subTest(version):
+                self.install(version)
+                self.assert_refused(f"{self.NEEDED}found {found}")
+
+    def test_a_version_that_cannot_be_read_is_an_error(self):
+        program = self.install("unknown")
+        message = f"{self.NEEDED}the version of {program} could not be read"
+        self.assert_refused(message)
+        program.write_text("#!/nonexistent\n")
+        self.assert_refused(message)
+        self.fake_programs("fzf", script=SLOW_PROGRAM)
+        started = time.monotonic()
+        self.assert_refused(message)
+        self.assertLess(time.monotonic() - started, 3.5)
+
+    def test_accepted_versions(self):
+        for version in ("0.68.0 (abc)", "0.100.0", "1.0.0"):
+            with self.subTest(version):
+                self.install(version)
+                self.assertTrue(engine.fzf_is_usable())
+
+    def test_the_version_is_asked_once_and_again_after_an_update(self):
+        self.install("0.67.0")
+        self.assert_refused(f"{self.NEEDED}found 0.67.0", count=3)
+        self.assertEqual(self.asked(), 1)
+        self.install("0.68.0-updated")
+        for _ in range(3):
+            self.assertEqual(engine.fuzzy_matches("beta", values=["beta"]), ["beta"])
+        self.assertEqual(self.asked(), 2)
+
+    def test_cancelling_ends_the_question(self):
+        self.fake_programs("fzf", script=SLOW_PROGRAM)
+        cancelled = threading.Event()
+        threading.Timer(0.2, cancelled.set).start()
+        started = time.monotonic()
+        self.assertEqual(engine.fuzzy_matches("beta", values=["beta"], cancelled=cancelled), [])
+        self.assertLess(time.monotonic() - started, 1.5)
+
+
 class ChildProcessTests(EngineTestCase):
     """Programs that ignore SIGTERM are still ended, reaped and stripped of their pipes."""
 
@@ -1009,24 +1078,24 @@ class ChildProcessTests(EngineTestCase):
         self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
 
     def test_cancelled_search(self):
-        self.fake_programs("fzf", script=STUBBORN_PROGRAM)
+        self.fake_programs("fzf", script=fake_fzf(STUBBORN_PROGRAM))
         file_index(self.cache, ["/a"], [self.home])
         with self.cancelled_once_running() as cancelled:
             self.assertEqual(engine.fuzzy_matches("a", path=self.cache / "files.index", cancelled=cancelled), [])
 
     def test_cancelled_search_while_the_input_is_written(self):
-        self.fake_programs("fzf", script=SLOW_PROGRAM)
+        self.fake_programs("fzf", script=fake_fzf(SLOW_PROGRAM))
         with self.cancelled_once_running(limit=1) as cancelled:
             self.assertEqual(engine.fuzzy_matches("a", values=LARGE_VALUES, cancelled=cancelled), [])
 
     def test_deadline_covers_the_input_of_a_search(self):
-        self.fake_programs("fzf", script=SLOW_PROGRAM)
+        self.fake_programs("fzf", script=fake_fzf(SLOW_PROGRAM))
         started = time.monotonic()
         self.assertEqual(engine.fuzzy_matches("a", values=LARGE_VALUES), [])
         self.assertLess(time.monotonic() - started, 4.5)
 
     def test_search_program_that_exits_early_finds_nothing(self):
-        self.fake_programs("fzf", script=f"#!{sys.executable} -B\nraise SystemExit(2)\n")
+        self.fake_programs("fzf", script=fake_fzf(f"#!{sys.executable} -B\nraise SystemExit(2)\n"))
         self.assertEqual(engine.fuzzy_matches("a", values=LARGE_VALUES), [])
 
     def test_large_input_gives_the_matches_of_fzf_in_its_order(self):
