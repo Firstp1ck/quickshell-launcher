@@ -29,6 +29,8 @@ from backend.trace import Trace
 SHUTDOWN_LIMIT = 1.7
 # How much of it the start and requests received before the end of input get; the rest is for the children.
 DISPATCH_LIMIT = 0.5
+# The end of it, kept for a wl-copy that hangs: this long to end after a request, and as long after a kill.
+COPY_END_LIMIT = 0.1
 INPUT_ENDED = None  # Takes the place of an exit status: the dispatching thread reports that one.
 INDEX_WAIT_LIMIT = 180  # The time engine.refresh_file_index allows a build, here one of another process.
 INDEX_WAIT_STEP = 0.25
@@ -194,8 +196,10 @@ class Helper:
     def shutdown(self, deadline):
         """End every child the helper waits for; programs started for the user keep running."""
         self.stopping.set()
+        self.workers["actions"].finish(deadline - 2 * COPY_END_LIMIT)
+        self.actions.end_copy(COPY_END_LIMIT)
         # The other workers have no children, and a download cannot be interrupted.
-        for name in ("actions", "query", "index", "scan"):
+        for name in ("query", "index", "scan"):
             self.workers[name].finish(deadline)
 
     # Requests

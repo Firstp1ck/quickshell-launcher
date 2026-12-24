@@ -983,6 +983,41 @@ class IsolationTests(QuietTestCase):
         self.assertEqual((self.capture / "copied").read_bytes(), b"exact\ntext ")
         self.check_nothing_holds_the_pipe(helper, pid)
 
+    def test_exit_ends_a_copy_that_hangs(self):
+        endings = {"end of input": lambda helper: helper.process.stdin.close(),
+                   "SIGTERM": lambda helper: helper.process.terminate()}
+        self.use_live_actions()
+        write_executable(self.root / "fake bin/wl-copy", STUBBORN_PROGRAM)
+        clipboard_database(self.home / ".clipboard.sqlite", ["text"])
+        for name, end in endings.items():
+            with self.subTest(name):
+                (self.capture / "pid").unlink(missing_ok=True)
+                helper = self.start()
+                helper.open()
+                helper.query("clipboard")
+                helper.send("activate", session=1, gen=1, row=0, key="enter")
+                wait_until((self.capture / "pid").exists)
+                pid = int((self.capture / "pid").read_text())
+                end(helper)
+                status, seconds = helper.finish()
+                self.assertEqual(status, 0)
+                self.assertLess(seconds, 2)
+                self.assertFalse(is_running(pid))
+
+    def test_clipboard_owner_outlives_a_normal_exit(self):
+        self.use_live_actions()
+        write_executable(self.root / "fake bin/wl-copy", SERVING_COPY)
+        clipboard_database(self.home / ".clipboard.sqlite", ["text"])
+        helper = self.start()
+        helper.open()
+        helper.query("clipboard")
+        self.assertEqual(helper.activate(0), CLOSE)
+        pid = self.noisy_pid()
+        helper.process.stdin.close()
+        self.assertEqual(helper.finish()[0], 0)
+        self.assertTrue(is_running(pid))
+        self.assertEqual(self.stderr.read_text(), "")
+
     def test_started_programs_outlive_a_normal_exit(self):
         self.use_live_actions()
         program = write_executable(self.root / "noisy-program", NOISY_PROGRAM)
