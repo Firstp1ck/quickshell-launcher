@@ -14,6 +14,7 @@ TestCase {
     readonly property var paths: names(["/home/robin/a", "/home/robin/b", "/home/robin/c"])
 
     Component { id: stages; Stage { test: suite } }
+    TextEdit { id: source; visible: false; textFormat: TextEdit.PlainText }
 
     function init() {
         mouseMove(suite, 1, 1)
@@ -35,9 +36,7 @@ TestCase {
     function enter(mode, list, text) {
         keyClick(Qt.Key_Return)
         effect("mode", {mode: mode, text: text ?? "", placeholder: "In " + mode, back: "← From " + mode})
-        tryCompare(app, "waiting", true)
         rows(list ?? paths)
-        wait(110)
         stage.sent = []
     }
     function status() { return stage.findChild("status") }
@@ -135,6 +134,20 @@ TestCase {
         compare(ops(), ["close"])
     }
 
+    function test_showing_again_ends_the_wait_of_the_earlier_session() {
+        start()
+        const hint = status().text
+        field().text = "a"
+        tryCompare(status(), "text", "Updating suggestions…", 500)
+        app.show()
+        compare(status().text, hint)
+        wait(60)
+        compare(status().text, hint)
+        tryCompare(status(), "text", "Updating suggestions…", 500) // the new session waits on its own
+        rows(paths)
+        compare(status().text, hint)
+    }
+
     // Timing points
 
     function points() {
@@ -191,6 +204,17 @@ TestCase {
         app.hide()
         compare(points(), ["shown 1.0", "open", "rows 1.0", "hidden 1.0", "close"])
         compare(app.unpainted, [])
+    }
+    function test_showing_again_drops_the_points_of_the_earlier_session() {
+        app.tracing = true
+        app.show()
+        rows(paths)
+        field().text = "a"
+        rows(paths)
+        app.show()
+        stage.sent = []
+        for (const stage of [1, 2, 3]) app.frameReached(stage)
+        compare(points(), ["visible 2.0"])
     }
     function test_no_points_without_a_helper() {
         app.tracing = true
@@ -266,6 +290,30 @@ TestCase {
         keyClick(Qt.Key_Backtab)
         verify(field().activeFocus)
         compare(ops(), ["query", "query"])
+    }
+    function test_a_right_click_leaves_the_keyboard_in_the_field() {
+        start()
+        const opened = () => {
+            mouseClick(field(), 50, 10, Qt.RightButton)
+            verify(field().activeFocus)
+            keyClick(Qt.Key_Menu)
+            verify(field().activeFocus)
+        }
+        opened()
+        keyClick("a")
+        compare(app.text, "a")
+        opened()
+        app.hide()
+        app.show()
+        rows(paths)
+        verify(field().activeFocus)
+        keyClick("b")
+        compare(app.text, "b")
+        rows(paths)
+        stage.sent = []
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        compare(stage.next().row, 1)
     }
     function test_new_rows_select_the_first_and_go_to_the_top() {
         start(many(40))
@@ -409,6 +457,75 @@ TestCase {
         tryCompare(app, "clicksIgnored", false, 390)
         stage.click(0)
         compare(ops(), ["activate"])
+    }
+    function test_click_after_a_completion() {
+        start()
+        enter("calculator")
+        tryCompare(app, "clicksIgnored", false)
+        stage.click(1)
+        compare(stage.next().row, 1)
+        effect("text", {text: "6*10"})
+        stage.next()
+        rows(paths)
+        stage.click(1)
+        compare(stage.sent, [])
+        tryCompare(app, "clicksIgnored", false)
+        stage.click(1)
+        compare(ops(), ["activate"])
+    }
+    function test_only_typing_pauses() {
+        start()
+        keyClick(Qt.Key_Return)
+        effect("mode", {mode: "calculator", text: "", placeholder: "", back: "← Back"})
+        compare(ops(), ["activate", "query"])
+        rows(paths)
+        keyClick(Qt.Key_Tab)
+        stage.sent = []
+        effect("text", {text: "6*10"})
+        compare(stage.sent, [{op: "query", session: 1, gen: 2, mode: "calculator", text: "6*10"}])
+        rows(paths)
+        keyClick(Qt.Key_Return)
+        effect("mode", {mode: "files", text: "", placeholder: "", back: "← Back"})
+        rows(paths)
+        keyClick("a")
+        stage.sent = []
+        keyClick(Qt.Key_Escape) // during the pause for the typed key
+        compare(stage.sent, [{op: "query", session: 1, gen: 5, mode: "calculator", text: "6*10"}])
+        wait(120)
+        compare(stage.sent.length, 1)
+    }
+    function test_pasted_line_breaks_become_spaces_data() {
+        // The text before and after the pasted one is "ab", with the cursor between the two letters.
+        return [{tag: "each kind", pasted: "1\r\n2\n3\r4", text: "a1 2 3 4b", cursor: 8},
+                {tag: "several in a row", pasted: "1\n\n\r\n2", text: "a1 2b", cursor: 4},
+                {tag: "at the end", pasted: "1\n", text: "a1 b", cursor: 3},
+                {tag: "at the beginning", pasted: "\n1", text: "a 1b", cursor: 3},
+                {tag: "spaces stay", pasted: "  1 \n 2  ", text: "a  1   2  b", cursor: 10},
+                {tag: "none", pasted: " 1 ", text: "a 1 b", cursor: 4}]
+    }
+    function test_pasted_line_breaks_become_spaces(data) {
+        start()
+        field().text = "ab"
+        rows(paths)
+        field().cursorPosition = 1
+        stage.sent = []
+        source.text = data.pasted
+        source.selectAll()
+        source.copy()
+        keySequence(StandardKey.Paste)
+        compare([field().text, field().cursorPosition, app.text], [data.text, data.cursor, data.text])
+        compare(stage.sent.map(each => each.text), [data.text]) // asked once, never with a line break
+        keySequence(StandardKey.Undo)
+        compare([field().text, app.text], ["ab", "ab"])
+        keySequence(StandardKey.Redo)
+        compare([field().text, app.text], [data.text, data.text])
+    }
+    function test_a_completion_stays_as_the_helper_sent_it() {
+        start()
+        keyClick(Qt.Key_Tab)
+        stage.sent = []
+        effect("text", {text: "/home/robin/two\nlines"})
+        compare(stage.sent.map(each => each.text), ["/home/robin/two\nlines"])
     }
     function test_click_after_going_back() {
         start()
@@ -567,6 +684,38 @@ TestCase {
         const gen = app.generation
         field().text = "and more"
         effect("close", {gen: gen}) // the action has started
+        compare(stage.closings, 1)
+    }
+    function test_leaving_a_mode_ends_the_wait_for_its_activation_data() {
+        return [{tag: "error", more: {message: "This path is gone"}}, {tag: "text", more: {text: "late"}},
+                {tag: "mode", more: {mode: "clipboard", text: "late"}}, {tag: "none"}]
+    }
+    function test_leaving_a_mode_ends_the_wait_for_its_activation(data) {
+        start()
+        const hint = status().text
+        enter("files")
+        const left = app.generation
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Escape)
+        rows(paths)
+        stage.sent = []
+        keyClick(Qt.Key_Return)
+        compare(stage.sent, [{op: "activate", session: 1, gen: app.generation, row: 0, key: "enter"}])
+        effect(data.tag, Object.assign({gen: left}, data.more))
+        compare([app.mode, app.text, status().text, app.rows, stage.sent.length], ["main", "", hint, paths, 1])
+        keyClick(Qt.Key_Return)
+        compare(stage.sent.length, 1) // the activation of this mode still waits for its own effect
+        effect("mode", {mode: "web", text: ""})
+        compare(app.mode, "web")
+    }
+    function test_a_late_close_of_a_left_mode_still_closes() {
+        start()
+        enter("files")
+        const left = app.generation
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Escape)
+        rows(paths)
+        effect("close", {gen: left})
         compare(stage.closings, 1)
     }
     function test_effect_of_another_session() {

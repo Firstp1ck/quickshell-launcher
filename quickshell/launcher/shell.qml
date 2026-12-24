@@ -107,12 +107,14 @@ PanelWindow {
         let message
         try {
             message = JSON.parse(line)
-        } catch (error) {
+        } catch (error) {}
+        if (typeof message !== "object" || message === null || Array.isArray(message)) {
             // Not the line itself: it can hold clipboard text.
-            console.warn(`Helper: dropped a line of ${line.length} characters that is not JSON`)
+            console.warn(`Helper: dropped a line of ${line.length} characters that is not a JSON object`)
             return
         }
-        if (message.event === "ready") app.helperStarted()
+        // The last lines of a helper can arrive after its end, and a dead one is not ready.
+        if (message.event === "ready" && helper.running) app.helperStarted()
         app.receive(message)
     }
 }

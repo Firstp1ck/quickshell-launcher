@@ -10,15 +10,28 @@ TextField {
     signal activated(string key)
     signal escaped()
 
-    property bool forgetting: false // while the text changes only for forgetEdits()
+    property bool adjusting: false // while the functions below change the text
 
     // Ends the undo history and keeps the text. Qt drops the history when a different text is assigned, and only then.
     function forgetEdits() {
         const kept = text
-        forgetting = true
+        adjusting = true
         text = kept + " "
         text = kept
-        forgetting = false
+        adjusting = false
+    }
+
+    // Puts one space in place of each run of line breaks, which only a paste can bring and one line cannot show.
+    // Returns the text. Not by assigning it: that would lose the undo history and move the cursor to the end.
+    function joinLines() {
+        adjusting = true
+        for (let found; (found = /[\r\n]+/.exec(text));) {
+            const end = found.index + found[0].length
+            insert(end, " ") // first, so that a cursor behind the run stays behind the space
+            remove(found.index, end)
+        }
+        adjusting = false
+        return text
     }
 
     implicitHeight: theme.field
@@ -28,6 +41,8 @@ TextField {
     font.pixelSize: theme.body
     placeholderTextColor: theme.muted
     selectByMouse: true
+    // Qt's own menu takes the keyboard from the field and does not give it back after the window was hidden.
+    ContextMenu.menu: null
     selectionColor: theme.primary
     selectedTextColor: theme.surface
     Accessible.name: placeholderText
@@ -44,8 +59,10 @@ TextField {
         if (inputMethodComposing) { event.accepted = tab; return }
         event.accepted = true
         if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) stepped(event.key === Qt.Key_Down)
-        else if (event.key === Qt.Key_Escape) escaped()
-        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        else if (event.key === Qt.Key_Escape) {
+            // A held key must not walk back through the menus and close the window.
+            if (!event.isAutoRepeat) escaped()
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             // A held key must not walk through a submenu into one of its actions.
             if (!event.isAutoRepeat) activated("enter")
         } else if (tab) {

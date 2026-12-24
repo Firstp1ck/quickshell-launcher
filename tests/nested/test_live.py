@@ -495,6 +495,25 @@ class UseTest(LiveTestCase):
         self.wait_closed()
         self.assertEqual(len(self.intents()), 1)
 
+    def hold(self, key):
+        """Hold a key for longer than the 0.6 s after which Hyprland repeats it."""
+        self.session.run(["wtype", "-P", key, "-s", "1000", "-p", key], check=True)
+
+    def test_a_held_escape_goes_back_only_once(self):
+        self.open_launcher()
+        self.hold("Down")
+        self.assertGreater(self.snapshot()["selected"], 2)  # Keys do repeat here.
+        self.session.press("Escape")
+        self.wait_closed()
+        self.open_launcher()
+        self.enter_menu("conversions")
+        self.session.press("Return")
+        category = self.wait(lambda: (mode := self.snapshot()["mode"]).startswith("convert:") and mode, "no category")
+        self.settle(category)
+        self.hold("Escape")
+        self.settle("conversions")
+        self.assertEqual(self.state(), "open")
+
     def repositories(self, *names):
         """Create repositories; the scan skips everything below a directory called tmp, as the home may be."""
         directory = tempfile.TemporaryDirectory(prefix=".repository-test-", dir=PROJECT)
@@ -658,6 +677,20 @@ class HelperLossTest(LiveTestCase):
         self.open_launcher()
         self.assertEqual(self.type("Qxalpha"), 1)
         self.assertEqual(len(self.helpers()), 1)
+
+    def replace_python(self, script):
+        write_executable(self.home / "bin/python3", f"#!{shutil.which('bash')}\n{script}\n")
+
+    def test_lines_that_are_no_objects_are_dropped(self):
+        python = shutil.which("python3")
+        self.replace_python(f"printf '%s\\n' null 12345 '[]' '[x'\nexec {python} \"$@\"")
+        self.open_launcher()
+        self.assertEqual(self.type("Qxalpha"), 1)
+        log = self.log()
+        for length in (4, 5, 2):
+            self.assertIn(f"dropped a line of {length} characters that is not a JSON object", log)
+        self.assertNotIn("12345", log)
+        self.assertNotIn("TypeError", log)
 
     def test_a_helper_that_cannot_start(self):
         # Everything the launcher needs, except for python3.
