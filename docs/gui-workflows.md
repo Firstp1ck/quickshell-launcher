@@ -30,7 +30,7 @@
 - Carry an amount into a conversion: type `10` in the conversions, open Weight, select kilograms, choose grams; the amount is kept and the result is `10000 g`.
 - Search files without an index: open the launcher while the file index is missing, enter the file search, type a name; the suggestions arrive by themselves and Enter opens the match.
 - Press Enter too early: change a file query and press Enter before the new rows arrive; nothing runs, and Enter on the new row opens only that one.
-- Handle a file that was deleted after it was listed: press Enter on it and read the error, then search for another path, or close and reopen; the launcher stays open and the deleted path is no longer offered.
+- Handle a file that was deleted after it was listed: press Enter on it and read the error, then search for another path, or close and reopen; the launcher stays open, the deleted path leaves the list at once and is not offered again.
 - Convert with cached rates and no network: ask for a missing rate, read the notice, change the target to a cached currency, press Enter; the result is labelled as offline cache and copied.
 - Recover from a failed rate download: press Enter or Tab on the fetch row without a network; the notice says so, nothing is copied and the menu stays usable.
 - Paste a long or multi-line text: paste it into the search field of any menu, then replace it; line breaks become spaces and the corrected search runs.

@@ -71,6 +71,8 @@ What a row does:
 
 A failing action (a path or repository that no longer exists, an expired clipboard entry, a program that cannot be started) gives `error` and the window stays open.
 
+When the path of a file row no longer exists, the helper sends `changed` for `files` after the error, so the row leaves the list on screen. From then on, until the helper ends, file queries leave out matches that no longer exist: the index is behind the disk, and an index younger than five minutes is not rebuilt at an opening.
+
 ### `close`
 
 ```json
@@ -189,6 +191,7 @@ Background data changed. QML repeats its current query if its mode is listed, or
 | Rates downloaded, or the download failed | `["conversions", "convert:", "calculator"]` |
 | Repository scan ended | `["repos"]` |
 | Desktop entries changed | `["main"]` |
+| The path of an activated file row no longer exists | `["files"]` |
 
 ### `error`
 

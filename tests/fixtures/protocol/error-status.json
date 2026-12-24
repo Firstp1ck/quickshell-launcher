@@ -34,6 +34,6 @@
     ]}},
     {"do": "key", "key": "Return"},
     {"send": {"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "enter"}},
-    {"receive": {"event": "effect", "session": 1, "gen": 1, "effect": "error", "message": "This path no longer exists; reopen to refresh suggestions"}}
+    {"receive": {"event": "effect", "session": 1, "gen": 1, "effect": "error", "message": "This path no longer exists and is no longer suggested"}}
   ]
 }
