@@ -781,3 +781,31 @@ class TraceTests(QuietTestCase):
             {"event": "effect", "session": 1, "gen": 1},
             {"event": "error"},
         ])
+
+    def test_unknown_fields_and_modes_are_not_copied(self):
+        trace = self.root / "trace.jsonl"
+        os.environ["LAUNCHER_TRACE"] = str(trace)
+        canary = "canary-7f3a"
+        unknown = {"mode": {"text": canary}, "gen": canary, "rows": [canary], "event": canary}
+        helper = self.start()
+        helper.send("open", session=1, **unknown)
+        helper.wait(event="rows", session=1, gen=0)
+        modes = (canary, f"convert:{canary}", f"quick:{canary}", "convert:weight", "quick:audio")
+        for gen, mode in enumerate(modes, start=1):
+            helper.send("query", session=1, gen=gen, mode=mode, text="", session_name=canary)
+            helper.wait(event="rows", gen=gen)
+        helper.send("activate", session=1, gen=len(modes), row=0, key="tab", mode=canary)
+        helper.wait(event="effect")
+        helper.send("close", session=1, **unknown)
+        helper.fence()
+        self.assertNotIn(canary, trace.read_text())
+        lines = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertEqual([{name: value for name, value in line.items() if name not in ("ts", "side")}
+                          for line in lines if "op" in line], [
+            {"op": "open", "session": 1},
+            *({"op": "query", "session": 1, "gen": gen, "mode": mode} for gen, mode in
+              enumerate(("other", "other", "other", "convert:weight", "quick:audio"), start=1)),
+            {"op": "activate", "session": 1, "gen": len(modes)},
+            {"op": "close", "session": 1},
+            {"op": "invalid"},
+        ])
