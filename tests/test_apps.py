@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.support import PROJECT, LauncherTestCase, desktop_entry, wait_until, write_executable
+from tests.support import PROJECT, LauncherTestCase, desktop_entry, read_line, wait_until, write_executable
 
 
 # GLib keeps the data directories it saw first, so every test asks a new process.
@@ -114,15 +114,15 @@ import json, sys
 from backend import apps
 for line in sys.stdin:
     print(json.dumps([row[0] for row in apps.list_applications()]), flush=True)
-"""], cwd=PROJECT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+"""], cwd=PROJECT, bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.wait, 5)
+        self.addCleanup(process.kill)
         self.addCleanup(process.stdin.close)
 
         def listed():
-            process.stdin.write("list\n")
-            process.stdin.flush()
-            return [name for name in json.loads(process.stdout.readline()) if name not in INSTALLED_FLATPAKS]
+            process.stdin.write(b"list\n")
+            return [name for name in json.loads(read_line(process.stdout)) if name not in INSTALLED_FLATPAKS]
 
         self.assertEqual(listed(), ["removed.desktop"])
         desktop_entry(self.system, "added")
