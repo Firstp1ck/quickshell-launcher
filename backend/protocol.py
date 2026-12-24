@@ -4,6 +4,7 @@ import json
 
 
 VERSION = 1
+LINE_LIMIT = 1024 * 1024  # Bytes of one request with its newline; far above any real one.
 ROW_KINDS = {"submenu", "source", "refresh", "complete", "copy", "clipboard", "app", "path", "web",
              "repo", "action", "message"}
 TONES = {"info", "warning", "error"}
@@ -99,8 +100,27 @@ def encode(message):
     return json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="replace") + b"\n"
 
 
+def request_lines(stream):
+    """Yield every newline-terminated line of a binary stream.
+
+    A line above LINE_LIMIT is cut one byte after the limit, for decode_request to refuse.
+    """
+    while line := stream.readline(LINE_LIMIT + 1):
+        if len(line) > LINE_LIMIT:
+            rest = line
+            while rest and not rest.endswith(b"\n"):
+                rest = stream.readline(65536)
+            if not rest:
+                return
+        elif not line.endswith(b"\n"):
+            return  # The input ended within a request, which may look complete by chance.
+        yield line
+
+
 def decode_request(line):
     """Return the request of one line, or raise ProtocolError."""
+    if len(line) > LINE_LIMIT:
+        raise ProtocolError("Request is too long")
     try:
         message = json.loads(line)
     except (ValueError, RecursionError):

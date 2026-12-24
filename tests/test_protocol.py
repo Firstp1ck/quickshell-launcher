@@ -1,9 +1,9 @@
+import io
 import json
 import re
-import unittest
 
 from backend import engine, protocol
-from tests.support import PROJECT
+from tests.support import PROJECT, LauncherTestCase
 
 
 FIXTURES = sorted((PROJECT / "tests/fixtures/protocol").glob("*.json"))
@@ -28,7 +28,9 @@ EVENTS = {
 }
 
 
-class ProtocolTestCase(unittest.TestCase):
+class ProtocolTestCase(LauncherTestCase):
+    """Isolated as a whole, because the engine reads caches and histories as soon as it is built."""
+
     def assert_rejected(self, validate, message, reason):
         with self.assertRaisesRegex(protocol.ProtocolError, reason):
             validate(message)
@@ -101,9 +103,22 @@ class ValidationTests(ProtocolTestCase):
             self.assertNotIn("secret", str(caught.exception))
 
     def test_engine_rows_and_effects_have_a_place_in_the_protocol(self):
-        rows = [row for mode in ("main", "conversions", "convert:weight", "quick-actions", "quick:session")
-                for row in engine.SearchEngine().suggestions("", mode=mode)]
-        self.assertLessEqual({row.kind for row in rows}, protocol.ROW_KINDS)
+        search = engine.SearchEngine([("editor.desktop", "Editor", "", "")])
+        effects = set()
+        for mode, text in (("main", ""), ("web", ""), ("web", "x"), ("conversions", ""), ("convert:weight", ""),
+                           ("quick-actions", ""), ("quick:session", ""),
+                           ("conversions", "10 CHR to EUR"), ("conversions", "10 CHF to GBP")):
+            for row in search.suggestions(text, mode=mode):
+                self.assertIn(row.kind, protocol.ROW_KINDS)
+                for key in protocol.KEYS:
+                    with self.subTest(mode=mode, title=row.title, key=key):
+                        decision = engine.decide(row, key, mode)
+                        fields = {name: getattr(decision, name) for name in protocol.EFFECTS[decision.effect]}
+                        protocol.validate_event({"event": "effect", "session": 1, "gen": 1,
+                                                 "effect": decision.effect, **fields})
+                        effects.add(decision.effect)
+        # An error is only known once the action was tried.
+        self.assertEqual(effects, set(protocol.EFFECTS) - {"error"})
 
 
 class EncodingTests(ProtocolTestCase):
@@ -120,3 +135,26 @@ class EncodingTests(ProtocolTestCase):
         self.assertEqual(protocol.decode_request(b'{"op":"open","session":3}\n'), {"op": "open", "session": 3})
         for line in (b"\n", b"{", b"\xff\n", b"[" * 100_000):
             self.assert_rejected(protocol.decode_request, line, "not valid JSON")
+
+
+class LineTests(ProtocolTestCase):
+    def lines(self, data):
+        return list(protocol.request_lines(io.BytesIO(data)))
+
+    def test_an_unterminated_last_line_is_dropped(self):
+        self.assertEqual(self.lines(b'{"a":1}\n\n{"b":2}'), [b'{"a":1}\n', b"\n"])
+
+    def test_a_line_above_the_limit_is_cut_and_refused(self):
+        def request(length):
+            line = protocol.encode({"op": "open", "session": 1, "unknown": ""})
+            return line.replace(b'""', b'"' + b"x" * (length - len(line)) + b'"')
+        limit = protocol.LINE_LIMIT
+        for length, kept in ((limit, limit), (limit + 1, limit + 1), (limit + 2, limit + 1), (5 * limit, limit + 1)):
+            with self.subTest(length=length):
+                line, following = self.lines(request(length) + b"next\n")
+                self.assertEqual((len(line), following), (kept, b"next\n"))
+                if length > limit:
+                    self.assert_rejected(protocol.decode_request, line, "^Request is too long$")
+                else:
+                    self.assertEqual(protocol.decode_request(line)["session"], 1)
+        self.assertEqual(self.lines(b"x" * (2 * limit)), [])

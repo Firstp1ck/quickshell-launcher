@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import tempfile
 import termios
 import time
 
-from backend import engine
+from backend import engine, protocol
 from tests.support import (PROJECT, STUBBORN_PROGRAM, clipboard_database, desktop_entry, file_index, rate_cache,
                            rate_source, wait_until, write_executable, write_text)
 from tests.support.helper import HelperTestCase, is_running
@@ -58,6 +59,20 @@ def titles(rows):
 def index_of(rows, **fields):
     return next(index for index, row in enumerate(rows)
                 if all(row.get(name) == value for name, value in fields.items()))
+
+
+FRESH_OPENING = """
+import os, time
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace
+trace = Trace()
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+helper.start()
+helper.open({"op": "open", "session": 1})
+rates = helper.workers["rates"]
+rates.finish(time.monotonic() + 10)
+os._exit(rates.thread.is_alive())
+"""
 
 
 class QuietTestCase(HelperTestCase):
@@ -218,12 +233,15 @@ class QueryTests(QuietTestCase):
         helper.open()
         helper.send_query("main", "slow")
         child = self.wait_held("fzf", "slow")
+        # The engine ends a search by itself after three seconds; a cancellation has to be faster.
+        begin = time.monotonic()
         self.assertEqual(helper.query("main", "zebra")[0]["title"], "Zebra Probe")
         self.assertFalse(is_running(child))
+        self.assertLess(time.monotonic() - begin, 1)
         helper.send_query("main", "slow")
         child = self.wait_held("fzf", "slow", count=2)
         helper.close()
-        wait_until(lambda: not is_running(child), message="closing did not end the search")
+        wait_until(lambda: not is_running(child), timeout=1, message="closing did not end the search")
         helper.open()
         helper.query("web", "fence")
         answered = [(event["session"], event["gen"]) for event in helper.events if event["event"] == "rows"]
@@ -253,6 +271,29 @@ class RequestTests(QuietTestCase):
                 helper.write(line)
                 self.assertEqual(helper.wait(since), {"event": "error", "message": message})
         self.assertEqual(titles(helper.query("web", "still here")), ["Search the web: still here"])
+
+    def test_oversized_request_is_refused_once_and_the_next_one_answered(self):
+        helper = self.start()
+        helper.open()
+        since = len(helper.events)
+        helper.send("query", session=1, gen=1, mode="web", text="x" * (3 * protocol.LINE_LIMIT))
+        self.assertEqual(titles(helper.query("web", "still here")), ["Search the web: still here"])
+        self.assertEqual([event["event"] for event in helper.events[since:]], ["error", "rows"])
+        self.assertEqual(helper.events[since], {"event": "error", "message": "Request is too long"})
+
+    def test_only_a_terminated_request_is_carried_out_at_the_end_of_input(self):
+        desktop_entry(self.system, "probe", title="Zebra Probe")
+        for ending, count in ((b"", 0), (b"\n", 1)):
+            with self.subTest(ending=ending):
+                helper = self.start()
+                row = index_of(helper.open(), title="Zebra Probe")
+                # The openings keep the helper busy, so the input ends before the activation's turn.
+                requests = [{"op": "open", "session": session} for session in range(2, 302)]
+                requests.append({"op": "activate", "session": 301, "gen": 0, "row": row, "key": "enter"})
+                helper.write("\n".join(map(json.dumps, requests)).encode() + ending)
+                helper.process.stdin.close()
+                self.assertEqual(helper.finish()[0], 0)
+                self.assertEqual(len(self.intents()), count)
 
 
 class ActivationGuardTests(QuietTestCase):
@@ -343,6 +384,10 @@ class ActivationTests(QuietTestCase):
         def digest(text):
             return {"action": "copy", "argv": ["wl-copy", "--type", "text/plain"], "length": len(text.encode()),
                     "sha256": hashlib.sha256(text.encode()).hexdigest()}
+        history = self.state / "path-history.json"
+
+        def recorded():
+            return len(self.intents()), history.read_text() if history.exists() else None
         cases = (
             ("main", "zebra", "Zebra Probe", {"action": "start-application", "id": "probe.desktop"}),
             ("calculator", "6*10", None, digest("60")),
@@ -359,11 +404,12 @@ class ActivationTests(QuietTestCase):
             with self.subTest(mode=mode, text=text):
                 helper.query(mode, text)
                 expected = {"effect": "text", "text": completion or text}
+                before = recorded()
                 self.assertEqual(helper.activate(0, "tab"), NONE if mode in ("clipboard", "web") else expected)
-                count = len(self.intents())
+                self.assertEqual(recorded(), before)
                 self.assertEqual(helper.activate(0), CLOSE)
-                self.assertEqual((len(self.intents()), self.intent()), (count + 1, intent))
-        self.assertEqual(set(json.loads((self.state / "path-history.json").read_text())),
+                self.assertEqual((len(self.intents()), self.intent()), (before[0] + 1, intent))
+        self.assertEqual(set(json.loads(history.read_text())),
                          {str(self.report), str(directory)})
 
     def test_repository(self):
@@ -417,6 +463,22 @@ class ActivationTests(QuietTestCase):
 
 
 class RateTests(QuietTestCase):
+    def hold_downloads(self):
+        """Make every download wait like for a server that does not answer; see held_download()."""
+        self.source = self.root / "rates.fifo"
+        os.mkfifo(self.source)
+        del os.environ["LAUNCHER_OFFLINE"]
+        os.environ["LAUNCHER_RATE_URLS"] = self.source.as_uri()
+
+    def held_download(self):
+        """Wait until a download has begun; closing the returned descriptor makes it fail."""
+        def begun():
+            try:
+                return os.open(self.source, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return None  # Nobody reads yet.
+        return wait_until(begun, message="no download began")
+
     def test_fetch_row_downloads_and_the_repeated_query_converts(self):
         self.store_rates({"EUR", "CHF"})
         del os.environ["LAUNCHER_OFFLINE"]
@@ -468,23 +530,21 @@ class RateTests(QuietTestCase):
         helper.wait(event="changed", modes=RATE_MODES)
 
     def test_opening_with_fresh_rates_reports_nothing(self):
-        helper = self.start()
-        helper.open()
-        helper.query("convert:currency", "1 CHF to EUR")
-        self.assertEqual({event["event"] for event in helper.events}, {"ready", "rows"})
+        # Nothing outside the process shows that a silent job has ended, so its worker is joined.
+        result = subprocess.run([sys.executable, "-B", "-c", FRESH_OPENING], cwd=PROJECT, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual([json.loads(line)["event"] for line in result.stdout.splitlines()], ["ready", "rows"])
 
     def test_typing_opening_and_ending_do_not_wait_for_a_download(self):
         def store(chf):
             # Without most currencies, so that opening starts a download.
             self.store_rates(rates={"EUR": "1", "CHF": chf})
         store("0.95")
-        # Opening a FIFO that nobody writes to blocks like a server that does not answer.
-        source = self.root / "rates.fifo"
-        os.mkfifo(source)
-        del os.environ["LAUNCHER_OFFLINE"]
-        os.environ["LAUNCHER_RATE_URLS"] = source.as_uri()
+        self.hold_downloads()
         helper = self.start()
         helper.open()
+        download = self.held_download()
         begin = time.monotonic()
         self.assertEqual(titles(helper.query("calculator", "6*10")), ["= 60"])
         self.assertLess(time.monotonic() - begin, 1)
@@ -494,6 +554,12 @@ class RateTests(QuietTestCase):
         helper.open()
         self.assertEqual(helper.query("conversions", "10 CHF to EUR")[0]["title"], "EUR — Euro: 20.00 EUR")
         self.assertEqual({event["event"] for event in helper.events}, {"ready", "rows"})
+        # The job of the first opening ends with the rates it read before the file changed.
+        os.close(download)
+        helper.wait(event="status", **OFFLINE)
+        self.assertEqual(helper.query("conversions", "10 CHF to EUR")[0]["title"], "EUR — Euro: 20.00 EUR")
+        helper.open()
+        self.addCleanup(os.close, self.held_download())
         helper.process.terminate()
         status, seconds = helper.finish()
         self.assertEqual(status, 0)
@@ -502,12 +568,16 @@ class RateTests(QuietTestCase):
     def test_nothing_is_written_into_the_status_of_a_closed_session(self):
         self.store_rates(fetched_at=0)
         self.hold("index")
+        self.hold_downloads()
         (self.cache / "files.index").unlink()
         helper = self.start()
-        # Closed in the same write, before any job can end; the index build proves a late end.
-        helper.write(b'{"op": "open", "session": 1}\n{"op": "close", "session": 1}\n')
-        self.wait_held("fd", "index")
+        helper.open()
+        helper.close()
+        helper.fence()
+        os.close(self.held_download())
         helper.wait(event="changed", modes=RATE_MODES)
+        # Both jobs report under one lock, so the index event follows any status of the rates.
+        self.wait_held("fd", "index")
         self.release("index")
         helper.wait(event="changed", modes=["files"])
         helper.fence()
@@ -658,23 +728,63 @@ class ShutdownTests(QuietTestCase):
         # Less than one page may stay free while a longer write waits.
         return waiting > fcntl.fcntl(descriptor, fcntl.F_GETPIPE_SZ) - 4096
 
+    def start_unread(self):
+        """Start a helper whose events only read_event() reads."""
+        with self.stderr.open("ab") as errors:
+            process = subprocess.Popen([sys.executable, "-B", "-m", "backend.helper"], cwd=PROJECT, bufsize=0,
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        for cleanup in (process.stdin.close, process.stdout.close, process.wait, process.kill):
+            self.addCleanup(cleanup)
+        self.assertEqual(self.read_event(process)["event"], "ready")
+        return process
+
+    def read_event(self, process):
+        """Read one event with a deadline; none may follow it yet."""
+        data = b""
+        deadline = time.monotonic() + 5
+        while not data.endswith(b"\n"):
+            ready = select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]
+            self.assertTrue(ready, "the helper wrote no complete event in time")
+            chunk = process.stdout.read(65536)
+            self.assertTrue(chunk, "the helper closed the event pipe")
+            data += chunk
+        return json.loads(data)
+
     def test_full_event_pipe_does_not_delay_the_exit(self):
         for number in range(300):
             desktop_entry(self.system, f"entry-{number}", title=f"Entry {number} " + "x" * 300)
-        with self.stderr.open("ab") as errors:
-            process = subprocess.Popen([sys.executable, "-B", "-m", "backend.helper"], cwd=PROJECT,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
-        self.addCleanup(process.stdin.close)
-        self.addCleanup(process.stdout.close)
-        self.assertIn(b"ready", process.stdout.readline())
-        process.stdin.write(b"".join(b'{"op": "open", "session": %d}\n' % number for number in range(1, 9)))
-        process.stdin.flush()
-        # Nobody reads, so the thread that handles requests ends up waiting in a write.
-        wait_until(lambda: self.pipe_is_full(process.stdout.fileno()), message="the event pipe did not fill")
-        process.terminate()
-        begin = time.monotonic()
+        query = b'{"op": "query", "session": 1, "gen": %d, "mode": "main", "text": ""}\n'
+        endings = {"end of input": lambda process: process.stdin.close(), "SIGTERM": lambda process: process.terminate()}
+        for blocked in ("requests", "query"):
+            for name, end in endings.items():
+                with self.subTest(name, blocked=blocked):
+                    process = self.start_unread()
+                    process.stdin.write(b'{"op": "open", "session": 1}\n')
+                    if blocked == "query":
+                        self.assertEqual(self.read_event(process)["event"], "rows")
+                        process.stdin.write(query % 1)
+                    wait_until(lambda: self.pipe_is_full(process.stdout.fileno()),
+                               message="the event pipe did not fill")
+                    # Waits for the lock that the blocked write holds, if the query worker is the writer.
+                    process.stdin.write(query % 2)
+                    begin = time.monotonic()
+                    end(process)
+                    self.assertEqual(process.wait(5), 0)
+                    self.assertLess(time.monotonic() - begin, 2)
+
+    def test_rows_that_could_not_be_written_cannot_be_activated(self):
+        trace = self.root / "trace.jsonl"
+        os.environ["LAUNCHER_TRACE"] = str(trace)
+        process = self.start_unread()
+        process.stdout.close()
+        process.stdin.write(b'{"op": "open", "session": 1}\n'
+                            b'{"op": "query", "session": 1, "gen": 1, "mode": "web", "text": "words"}\n')
+        # Traced under the lock that the activation needs as well.
+        wait_until(lambda: '"event": "rows", "session": 1, "gen": 1' in trace.read_text())
+        process.stdin.write(b'{"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "enter"}\n')
+        process.stdin.close()
         self.assertEqual(process.wait(5), 0)
-        self.assertLess(time.monotonic() - begin, 2)
+        self.assertEqual(self.intents(), [])
 
 
 class IsolationTests(QuietTestCase):
@@ -780,4 +890,32 @@ class TraceTests(QuietTestCase):
             {"event": "rows", "session": 1, "gen": 1, "rows": 1},
             {"event": "effect", "session": 1, "gen": 1},
             {"event": "error"},
+        ])
+
+    def test_unknown_fields_and_modes_are_not_copied(self):
+        trace = self.root / "trace.jsonl"
+        os.environ["LAUNCHER_TRACE"] = str(trace)
+        canary = "canary-7f3a"
+        unknown = {"mode": {"text": canary}, "gen": canary, "rows": [canary], "event": canary}
+        helper = self.start()
+        helper.send("open", session=1, **unknown)
+        helper.wait(event="rows", session=1, gen=0)
+        modes = (canary, f"convert:{canary}", f"quick:{canary}", "convert:weight", "quick:audio")
+        for gen, mode in enumerate(modes, start=1):
+            helper.send("query", session=1, gen=gen, mode=mode, text="", session_name=canary)
+            helper.wait(event="rows", gen=gen)
+        helper.send("activate", session=1, gen=len(modes), row=0, key="tab", mode=canary)
+        helper.wait(event="effect")
+        helper.send("close", session=1, **unknown)
+        helper.fence()
+        self.assertNotIn(canary, trace.read_text())
+        lines = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertEqual([{name: value for name, value in line.items() if name not in ("ts", "side")}
+                          for line in lines if "op" in line], [
+            {"op": "open", "session": 1},
+            *({"op": "query", "session": 1, "gen": gen, "mode": mode} for gen, mode in
+              enumerate(("other", "other", "other", "convert:weight", "quick:audio"), start=1)),
+            {"op": "activate", "session": 1, "gen": len(modes)},
+            {"op": "close", "session": 1},
+            {"op": "invalid"},
         ])
