@@ -74,6 +74,15 @@ PanelWindow {
 
         function close(): void { window.hide() }
         function state(): string { return window.visible ? "open" : "closed" }
+
+        // For the live tests: what the window shows and whether keys reach it. Only with a trace, and the typed text
+        // only as a hash, because the answer must not hand it to other programs.
+        function snapshot(): string {
+            if (!app.tracing) return ""
+            return JSON.stringify({session: app.session, gen: app.generation, mode: app.mode, text: Qt.md5(app.text),
+                rows: app.rows.length, selected: app.selected, waiting: app.waiting, status: app.status,
+                focused: window.visible && app.Window.active})
+        }
     }
 
     Process {
