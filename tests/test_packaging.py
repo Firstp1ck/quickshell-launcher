@@ -421,8 +421,11 @@ install.control = control"""
     def test_a_new_launcher_that_does_not_stop_keeps_its_files(self):
         self.installed_before()
         self.succeed("start", program=self.command)
-        then = '(install.Path(os.environ["FAKE_QS"]) / "odd").write_text("1 qs says no"); return 1, "", "odd"'
-        self.assertIn("could not be undone", self.install_with(self.CONTROL.format(then=then)).stderr)
+        # The process comes with the new launcher, because the old one has to stop before.
+        then = 'subprocess.Popen(["sleep", "30"], env=marks); (install.Path(os.environ["FAKE_QS"]) / "odd").write_text("1 qs says no"); return 1, "", "odd"'
+        marks = ("import subprocess; marks = {'PATH': '/usr/bin:/bin', 'QUICKSHELL_LAUNCHER_START': '1', "
+                 "'QUICKSHELL_LAUNCHER_SERVED': os.environ['QUICKSHELL_LAUNCHER_SERVED']}")
+        self.assertIn("could not be undone", self.install_with(marks + self.CONTROL.format(then=then)).stderr)
         self.assertFalse((self.data / "app/before").exists())
         self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
 
@@ -579,6 +582,7 @@ install.control = control"""
     def test_a_launcher_that_does_not_stop_prevents_the_update(self):
         self.succeed("--install")
         self.succeed("start", program=self.command)
+        self.play_instance()
         write_text(self.data / "app/old", "")
         write_text(self.fake / "odd", "1 qs says no")
         status, _, errors = self.run_bundle("--install")
@@ -599,6 +603,7 @@ install.control = control"""
     def test_a_launcher_that_neither_answers_nor_stops_prevents_changes(self):
         self.succeed("--install")
         self.succeed("start", program=self.command)
+        self.play_instance()
         write_text(self.data / "app/old", "")
         for name in ("hang", "frozen"):
             write_text(self.fake / name, "")
@@ -615,6 +620,23 @@ install.control = control"""
         write_text(self.fake / "loading", "")
         self.succeed("--uninstall")
         self.assertFalse((self.fake / "loading").exists())
+
+    def test_a_new_qs_that_always_fails_brings_the_old_launcher_back(self):
+        self.installed_before()
+        self.succeed("start", program=self.command)
+        for status in (1, 126, 139):
+            with self.subTest(status):
+                write_executable(self.bundle / "usr/bin/qs", f"#!/bin/sh\nexit {status}\n")
+                self.assertIn("The new version did not start", self.run_bundle("--install")[2])
+                self.assert_old_installation()
+                self.succeed("status", program=self.command)
+
+    def test_an_installation_whose_qs_always_fails_is_removable(self):
+        write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 126\n")
+        self.succeed("--install")
+        self.assertEqual(self.run_bundle("start", program=self.command)[0], 1)
+        self.succeed("--uninstall")
+        self.assertFalse(self.command.exists() or self.data.exists())
 
     def test_an_installation_whose_qs_cannot_run_is_removable(self):
         write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 127\n")

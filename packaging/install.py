@@ -185,7 +185,7 @@ def stop_running(app, bundle, lock):
 
     The installed copy is asked first, because its qs is the one that most likely started the instance.
     """
-    problem = None
+    problem, stopped = None, True
     for each in (app, bundle) if lock is not None else ():
         if not (each / "AppRun").is_file():
             continue
@@ -203,12 +203,13 @@ def stop_running(app, bundle, lock):
             return not stopped
         if "qs was not found" not in errors:
             problem = errors
+    # A qs that fails says nothing about the launcher, but its process does.
+    if not instance_is_left():
+        return not stopped
     if problem:
         raise InstallError(f"Nothing was changed, because the running launcher did not stop. {problem}")
-    if instance_is_left():
-        raise InstallError("Nothing was changed, because a launcher runs and cannot be stopped from here. "
-                           "Run `quickshell-launcher stop` in your desktop session first")
-    return False
+    raise InstallError("Nothing was changed, because a launcher runs and cannot be stopped from here. "
+                       "Run `quickshell-launcher stop` in your desktop session first")
 
 
 def remove_folder(path):
