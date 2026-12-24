@@ -1,3 +1,4 @@
+import io
 import json
 import re
 
@@ -134,3 +135,26 @@ class EncodingTests(ProtocolTestCase):
         self.assertEqual(protocol.decode_request(b'{"op":"open","session":3}\n'), {"op": "open", "session": 3})
         for line in (b"\n", b"{", b"\xff\n", b"[" * 100_000):
             self.assert_rejected(protocol.decode_request, line, "not valid JSON")
+
+
+class LineTests(ProtocolTestCase):
+    def lines(self, data):
+        return list(protocol.request_lines(io.BytesIO(data)))
+
+    def test_an_unterminated_last_line_is_dropped(self):
+        self.assertEqual(self.lines(b'{"a":1}\n\n{"b":2}'), [b'{"a":1}\n', b"\n"])
+
+    def test_a_line_above_the_limit_is_cut_and_refused(self):
+        def request(length):
+            line = protocol.encode({"op": "open", "session": 1, "unknown": ""})
+            return line.replace(b'""', b'"' + b"x" * (length - len(line)) + b'"')
+        limit = protocol.LINE_LIMIT
+        for length, kept in ((limit, limit), (limit + 1, limit + 1), (limit + 2, limit + 1), (5 * limit, limit + 1)):
+            with self.subTest(length=length):
+                line, following = self.lines(request(length) + b"next\n")
+                self.assertEqual((len(line), following), (kept, b"next\n"))
+                if length > limit:
+                    self.assert_rejected(protocol.decode_request, line, "^Request is too long$")
+                else:
+                    self.assertEqual(protocol.decode_request(line)["session"], 1)
+        self.assertEqual(self.lines(b"x" * (2 * limit)), [])

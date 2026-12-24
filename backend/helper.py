@@ -1,13 +1,14 @@
 """The long-lived process behind the launcher window; docs/protocol.md is its contract.
 
-Threads: "requests" reads and dispatches, "query" searches, "actions" activates rows, and each
-kind of background job has its own, so a slow job never delays typing. The main thread only
-waits for the end. `Helper.lock` guards the session and the engine's per-opening state, and
-events that depend on them are sent while holding it.
+Threads: "input" reads lines, "requests" dispatches them, "query" searches, "actions" activates
+rows, and each kind of background job has its own, so a slow job never delays typing. "input"
+never waits for another thread and the main thread only waits for the end, so neither can be
+held up by a QML that stopped reading. `Helper.lock` guards the session and the engine's
+per-opening state, and events that depend on them are sent while holding it.
 """
 
 import os
-from queue import SimpleQueue
+from queue import Empty, SimpleQueue
 import signal
 import sys
 import threading
@@ -25,6 +26,9 @@ from backend.trace import Trace
 
 # engine.stop_process gives a child one second before it kills it; the exit must stay below two.
 SHUTDOWN_LIMIT = 1.7
+# How much of it requests received before the end of input get; the rest is for the children.
+DISPATCH_LIMIT = 0.5
+INPUT_ENDED = None  # Takes the place of an exit status: the dispatching thread reports that one.
 INDEX_WAIT_LIMIT = 180  # The time engine.refresh_file_index allows a build, here one of another process.
 INDEX_WAIT_STEP = 0.25
 RATE_MODES = ["conversions", "convert:", "calculator"]
@@ -53,6 +57,7 @@ class EventStream:
         self.lock = threading.Lock()
 
     def send(self, event, **fields):
+        """Write an event; return False if QML can no longer receive it."""
         message = {"event": event, **fields}
         data = memoryview(protocol.encode(message))
         with self.lock:
@@ -63,7 +68,8 @@ class EventStream:
             except BrokenPipeError:
                 # QML is gone. The end of the requests follows and ends the helper; until
                 # then an accepted activation must still be carried out.
-                pass
+                return False
+        return True
 
 
 class Cancellation:
@@ -177,10 +183,9 @@ class Helper:
         self.search = engine.SearchEngine(apps.list_applications())
         self.stream.send("ready", protocol=protocol.VERSION)
 
-    def shutdown(self):
+    def shutdown(self, deadline):
         """End every child the helper waits for; programs started for the user keep running."""
         self.stopping.set()
-        deadline = time.monotonic() + SHUTDOWN_LIMIT
         # The other workers have no children, and a download cannot be interrupted.
         for name in ("actions", "query", "index", "scan"):
             self.workers[name].finish(deadline)
@@ -260,9 +265,8 @@ class Helper:
             rows, tone = [Suggestion("message", "Search unavailable", str(error))], "error"
         with self.lock:
             # A newer query, a close and a newer session all cancel under the same lock.
-            if not cancelled.is_set():
-                self.stream.send("rows", session=session.number, gen=generation,
-                                 rows=[row_message(row, tone) for row in rows])
+            if not cancelled.is_set() and self.stream.send("rows", session=session.number, gen=generation,
+                                                           rows=[row_message(row, tone) for row in rows]):
                 session.rows = rows
 
     def carry_out(self, request, suggestion, mode):
@@ -397,14 +401,26 @@ class Helper:
             self.stream.send("changed", modes=["repos"])
 
 
+def read_requests(requests, lines, ended):
+    """Pass on the received lines, and report the end of input before the last ones are handled."""
+    try:
+        with open(requests, "rb") as stream:
+            for line in protocol.request_lines(stream):
+                lines.put(line)
+    finally:
+        ended.put(INPUT_ENDED)
+        lines.put(None)
+
+
 def serve(helper, requests, ended):
     """Start the helper and handle requests until the input ends; then report the exit status."""
     status = 1
     try:
         helper.start()
-        with open(requests, "rb") as lines:
-            for line in lines:
-                helper.handle(line)
+        lines = SimpleQueue()
+        threading.Thread(target=read_requests, args=(requests, lines, ended), name="input", daemon=True).start()
+        while (line := lines.get()) is not None:
+            helper.handle(line)
         status = 0
     finally:
         ended.put(status)
@@ -426,7 +442,13 @@ def main():
     # The main thread does nothing else, so a blocked request or pipe cannot delay the exit.
     threading.Thread(target=serve, args=(helper, requests, ended), name="requests", daemon=True).start()
     status = ended.get()
-    helper.shutdown()
+    deadline = time.monotonic() + SHUTDOWN_LIMIT
+    if status is INPUT_ENDED:
+        try:
+            status = ended.get(timeout=DISPATCH_LIMIT)
+        except Empty:
+            status = 0  # QML keeps the pipe open but does not read, so the rest cannot be handled.
+    helper.shutdown(deadline)
     # A plain return would wait for a thread that still downloads or writes to a full pipe.
     os._exit(status)
 
