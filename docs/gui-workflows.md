@@ -25,21 +25,60 @@
 - Correct a typing mistake: type a wrong name, see "no results" or a message, delete and type the right one, press Enter; only the result of the corrected text runs.
 - Correct an invalid expression: type an incomplete calculation or a wrong currency code, read the message or the suggestion, correct it, press Enter; nothing is copied before the correction.
 - Recover from a stopped search: the helper stops while the window is open; the status line says so, the search restarts by itself and the typed text gives results again.
+- Toggle rapidly: press the key combination several times in a row, also at the very first start; one instance and at most one window remain, and the next search works.
+- Move the open launcher to a named monitor: type a query, run `open <monitor>` for the other output, press Enter; the window moves with its text and the selected row runs.
+- Carry an amount into a conversion: type `10` in the conversions, open Weight, select kilograms, choose grams; the amount is kept and the result is `10000 g`.
+- Search files without an index: open the launcher while the file index is missing, enter the file search, type a name; the suggestions arrive by themselves and Enter opens the match.
+- Press Enter too early: change a file query and press Enter before the new rows arrive; nothing runs, and Enter on the new row opens only that one.
+- Handle a file that was deleted after it was listed: press Enter on it and read the error, then search for another path, or close and reopen; the launcher stays open and the deleted path is no longer offered.
+- Convert with cached rates and no network: ask for a missing rate, read the notice, change the target to a cached currency, press Enter; the result is labelled as offline cache and copied.
+- Recover from a failed rate download: press Enter or Tab on the fetch row without a network; the notice says so, nothing is copied and the menu stays usable.
+- Paste a long or multi-line text: paste it into the search field of any menu, then replace it; line breaks become spaces and the corrected search runs.
+- Undo an edit: change the text and press Ctrl+Z; the edit is undone, and after a reopening there is nothing to undo.
+- Use a small screen: open the launcher on an output smaller than the window, go through a long list, press Escape; the window fits and the selected row stays readable.
 
 ## Workflows tested
 
-None yet.
+| Workflow | Evaluation |
+| --- | --- |
+| Start an application | PASS |
+| Close without doing anything | PASS |
+| Browse the list | PASS |
+| Find a file | PASS |
+| Reopen a recent file | PASS |
+| Complete a path | PASS |
+| Search the web | PASS |
+| Calculate | PASS |
+| Convert a currency | PASS |
+| Convert a unit | PASS |
+| List every target | PASS |
+| Copy an older clipboard entry | PASS |
+| Open a repository | PASS |
+| Run a quick action | PASS |
+| Search all quick actions | PASS |
+| Go back | PASS |
+| Use the last menu again | PASS |
+| Correct a typing mistake | PASS |
+| Correct an invalid expression | PASS |
+| Recover from a stopped search | PASS |
+| Toggle rapidly | PASS |
+| Move the open launcher to a named monitor | PASS |
+| Carry an amount into a conversion | PASS |
+| Search files without an index | PASS |
+| Press Enter too early | PASS |
+| Handle a file that was deleted after it was listed | FAIL |
+| Convert with cached rates and no network | PASS |
+| Recover from a failed rate download | PASS |
+| Paste a long or multi-line text | PASS |
+| Undo an edit | PASS |
+| Use a small screen | PASS |
 
 ## Potential workflows
 
-- Type a query and press Enter at once, before the rows of that text arrive; nothing of the earlier text may run.
-- Toggle the launcher several times quickly; one window and one instance remain.
-- Open a file that was deleted after it was listed; an error is shown and the launcher stays open.
-- Search files while the index is still being built; the list updates by itself when the index is ready.
-- Convert a currency without a network; cached rates are used and labelled as offline.
-- Change the text, then undo with Ctrl+Z within one opening and across two openings.
-- Paste a long or multi-line text into the search field in each menu.
-- Open the launcher on a screen smaller than the window and read long rows and their tooltips.
-- Close the launcher while a background job runs, reopen it and continue the same task.
-- Open the launcher, leave it for a while, and return to it after the helper was restarted in the background.
+- Fetch a missing rate with a network and see the result appear in place.
+- Watch "Building file suggestions…" and follow a query while the index is built.
+- Close the launcher while an index, repository or rate job runs, reopen it and continue the same task.
+- Double-click a row of a submenu; the second click must not activate the row that replaces it.
+- Read the full text of a cut-off row in its tooltip, also on a small screen.
+- Open the launcher on the monitor under the pointer with the key combination.
 - Use the launcher while an input method is active.

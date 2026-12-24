@@ -307,6 +307,18 @@ Protocol notes Sol asked for are in `docs/protocol.md` now: when a query is sent
 
 Fixes for U1–U8 and U10 merged at `41eb8e0` (worker commits `136a9ca`..`5b46cfd`; scope checked and diff read by the orchestrator; on the merged tree 289 unit tests, 171 offscreen interface tests, lint and three live runs in a row pass). Notes: the window remembers the generations of activations the user left by going back, and takes a late `close` only for those; a `close` that arrives just after its helper died therefore no longer hides the window, unless the user had gone back. `stop` takes only status 255 together with the whole line `No running instances for "<path>"` as "gone", and ends a `qs kill` that ignores SIGTERM after half a second more. The worker's first version asked for that line to be the last one; real `qs` adds a list of ended instances after it, which five failing live runs showed.
 
+### Exploratory GUI review (`review-extended`), round 1: GPT Sol, high, on `3c71ab1`
+
+Outcome: FAIL, one finding, confidence 94/100. Sol used the launcher in one nested session through `tests/nested/review.py` (keys through the compositor, made-up data, recorded actions) and looked at its screenshots. Ledger of the round: 99 passes, 3 failures (three repeats of the one finding), 6 blocked, 2 not run. Report, screenshots and saved states: `/mnt/SSD_NVME_4TB/Development/quickshell-launcher-review/round-1/`. The checkout moved to `559553d` during the round; only this plan changed.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| GUI-01 | A file deleted after it was listed gives "This path no longer exists; reopen to refresh suggestions". After a reopening the same row is offered again and fails again (3 of 3), because an index younger than five minutes is not rebuilt. | Accepted: the launcher's own message promises what does not happen. Checked against the code: `perform()` raises the message, `index_needs_refresh()` keeps an index for 300 s. The Wofi launcher has the same rule. |
+
+Blocked in the session, and not replaced by other checks: clicks, the click guard, hover and tooltips, the wheel and the choice of the monitor under the pointer (no pointer), a successful rate download (no network), the "Building file suggestions…" row and a close during a running job (the made-up data is indexed and scanned too fast to see them). Not run: real programs, the real clipboard, real screenshots, dimming and focus on the real desktop, input methods.
+
+Questions Sol raised, answered by the orchestrator without a change, for the user to overrule: rates from a fresh cache are labelled "cached" and only after a failed download "offline cache" (the label says what the launcher knows); in Weight, `2.5 kg to s` offers Stone by fuzzy match while `second` gives no row (behavior of the current launcher, kept); going back restores mode and text, not the selected row (as the protocol says).
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.
