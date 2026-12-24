@@ -97,10 +97,10 @@
 | Type while the search restarts | PASS |
 | Recover after the search stopped three times | PASS |
 | Search files when no index can be built | PASS |
-| Open one of two folders whose names differ only in spaces | FAIL |
-| Copy a clipboard entry that the tracker replaced meanwhile | FAIL |
-| Convert between two cached currencies while a third is missing | FAIL |
-| Open a file that came back | FAIL |
+| Open one of two folders whose names differ only in spaces | FIXED |
+| Copy a clipboard entry that the tracker replaced meanwhile | FIXED |
+| Convert between two cached currencies while a third is missing | FIXED |
+| Open a file that came back | FIXED |
 | Search again after a monitor disappeared | PASS |
 | Search a large rebuilt index | PASS |
 | Follow a query while the index is built | PASS |

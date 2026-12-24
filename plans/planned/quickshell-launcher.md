@@ -359,6 +359,12 @@ Repair of F1 to F4 by Claude Opus 5.6 (medium), merged as one commit at `792e69f
 
 Open after the repair: a recent path that the index does not hold is not put first after Tab; a tracker that stores the same text under a new number and deletes the old one gives "expired", as before; a cache with very few currencies is read (the opening still tries to refresh it); an error that arrives after the user typed on stays until the next edit.
 
+Gates after the merge, run by the orchestrator on `792e69f` with the protocol changes: 320 Python tests, 178 interface tests, lint, and two runs of the 28 live tests, all passed.
+
+Recheck by the original finder (the same Sol thread, a new nested session) on `cd9e9ac`: F1 to F4 PASS, each in 3 of 3 tries of the original steps, confidence 97/100. F1: six actions to the opened folder instead of seven with the detour. F2: Enter on the replaced entry gives the message and copies nothing; three more actions copy the new text on purpose. F3: `12.50 EUR` with the offline label, six actions; before, the same six ended at a failed download. F4: the notice survives the refresh of the list and ends with the first edit. Nine neighbouring passes also passed: an ordinary search with Tab, a name with `!` and `$`, an existing path that the index does not hold (not offered), an unchanged and an expired clipboard entry, CHF to EUR with the full cache and with CHF missing (fetch row), the offline warning while typing, the deletion error through refresh and Tab. Evidence: `/mnt/SSD_NVME_4TB/Development/quickshell-launcher-review/round-3-recheck/`.
+
+Outcome of the exploratory GUI review: INCOMPLETE. Three fresh rounds were the budget; each found failures (one, one, four), all six were repaired by another agent and passed the recheck of their finder, but no fresh round ran after the last repair. A fourth fresh round needs the user's word.
+
 Questions the reviewer raised, answered by the orchestrator without a change, for the user to overrule: a file name with a line break shows in the field without the break and with a cut-off title, while the opened path is exact (the field has one line); a missing clipboard database reads "copy some text first" (as in round 2); a loose quick-action query such as `mute` also lists Restart and Shut down below the two mute rows (all actions are searchable by design and `fzf` matches loosely; power actions run at one press, which is among the decisions for the user).
 
 Blocked or not run, as before: everything with the pointer, input methods, real effects, a real provider.
