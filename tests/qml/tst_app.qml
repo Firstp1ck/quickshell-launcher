@@ -1181,4 +1181,32 @@ TestCase {
         wait(30)
         compare(stage.results.height, height)
     }
+    function test_reused_delegates_update_all_row_fields() {
+        app.iconSource = name => name ? Qt.resolvedUrl("dot.svg") : ""
+        start([
+            {kind: "app", title: "Editor", detail: "Text editor", icon: "edit"},
+            {kind: "message", title: "Warning note", detail: "Check disk", tone: "warning"},
+        ])
+        const first = stage.row(0)
+        const second = stage.row(1)
+        tryCompare(findChild(first, "icon"), "status", Image.Ready)
+        compare(findChild(first, "title").text, "Editor")
+        compare(findChild(second, "title").text, "Warning note")
+        verify(Qt.colorEqual(findChild(second, "title").color, app.theme.warning))
+
+        field().text = "x"
+        rows([
+            {kind: "message", title: "Error note", detail: "Failed", tone: "error"},
+            {kind: "path", title: "File: notes.txt", detail: "/home/robin/notes.txt"},
+        ])
+        compare(stage.row(0), first)
+        compare(stage.row(1), second)
+        compare(findChild(first, "title").text, "Error note")
+        compare(findChild(first, "detail").text, "Failed")
+        verify(Qt.colorEqual(findChild(first, "title").color, app.theme.error))
+        compare(findChild(first, "icon").source.toString(), "")
+        compare(findChild(second, "title").text, "File: notes.txt")
+        compare(findChild(second, "detail").text, "/home/robin/notes.txt")
+        compare(app.selected, 1)
+    }
 }

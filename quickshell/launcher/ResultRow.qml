@@ -3,7 +3,7 @@ import QtQuick
 
 Item {
     id: row
-    readonly property Theme theme: Theme {}
+    required property Theme theme
     required property int index
     required property var modelData
     property bool selected: false
@@ -54,6 +54,7 @@ Item {
             sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
         }
         LabelText {
+            theme: row.theme
             objectName: "glyph"
             visible: picture.status === Image.Null || picture.status === Image.Error
             anchors.centerIn: parent
@@ -68,6 +69,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         LabelText {
             id: title
+            theme: row.theme
             objectName: "title"
             width: parent.width
             maximumLineCount: 1
@@ -76,6 +78,7 @@ Item {
         }
         LabelText {
             id: detail
+            theme: row.theme
             objectName: "detail"
             width: parent.width
             maximumLineCount: 1
@@ -96,6 +99,7 @@ Item {
     Loader {
         active: row.cut && mouse.containsMouse
         sourceComponent: Tip {
+            theme: row.theme
             parent: row
             objectName: "tip"
             above: row.head + row.place

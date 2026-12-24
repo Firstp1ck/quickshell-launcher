@@ -1,7 +1,7 @@
 import QtQuick
 
 Text {
-    readonly property Theme theme: Theme {}
+    required property Theme theme
     color: theme.ink
     font.family: theme.face
     font.pixelSize: theme.body

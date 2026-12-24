@@ -4,7 +4,7 @@ import QtQuick.Controls.Basic
 // The only item that takes the keyboard, so it also reads the keys of the list.
 TextField {
     id: field
-    readonly property Theme theme: Theme {}
+    required property Theme theme
 
     signal stepped(bool down)
     signal activated(string key)

@@ -326,6 +326,7 @@ Rectangle {
             spacing: app.theme.gap
             BackButton {
                 objectName: "back"
+                theme: app.theme
                 visible: app.mode !== "main"
                 text: app.backLabel
                 onClicked: app.goBack()
@@ -333,6 +334,7 @@ Rectangle {
             SearchField {
                 id: field
                 objectName: "search"
+                theme: app.theme
                 Layout.fillWidth: true
                 focus: true
                 placeholderText: app.placeholder
@@ -344,6 +346,7 @@ Rectangle {
         }
         ResultList {
             id: list
+            theme: app.theme
             head: column.y + y
             objectName: "results"
             Layout.fillWidth: true
@@ -362,6 +365,7 @@ Rectangle {
             }
             StatusLine {
                 id: strip
+                theme: app.theme
                 head: column.y + foot.y + y
                 objectName: "strip"
                 Layout.fillWidth: true

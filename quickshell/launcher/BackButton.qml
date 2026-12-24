@@ -3,13 +3,14 @@ import QtQuick.Controls.Basic
 
 Button {
     id: control
-    readonly property Theme theme: Theme {}
+    required property Theme theme
     implicitHeight: theme.field
     implicitWidth: contentItem.implicitWidth + 24
     padding: 0
     hoverEnabled: true
     focusPolicy: Qt.NoFocus // the search field keeps the keyboard
     contentItem: LabelText {
+        theme: control.theme
         text: control.text
         horizontalAlignment: Text.AlignHCenter
         font.bold: true
