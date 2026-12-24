@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tests.support import PROJECT, wait_until, write_executable
@@ -20,7 +21,9 @@ SYSTEM_FLATPAK = "/var/lib/flatpak/exports/share"
 
 # The file `instance` says "open" or "closed" while an instance runs. With `loading`, one is there but has no
 # launcher target yet, which the real qs reports with status 0. With `slow`, the detached process is there, but it
-# registers its instance only later, and the caller waits for that as the real one does.
+# registers its instance only later, and the caller waits for that as the real one does. With `hang`, the instance
+# answers no call but ends when it is told to; with `frozen`, it does not even do that. The number in `ending` says how
+# many more times qs still finds an instance that was told to end and cannot reach it.
 FAKE_QS = f"""#!{sys.executable} -B
 import fcntl, json, os, pathlib, signal, sys, time
 root, arguments = pathlib.Path(os.environ["FAKE_QS"]), sys.argv[1:]
@@ -31,6 +34,12 @@ instance = root / "instance"
 if "ipc" in arguments:
     if (root / "hang").exists():
         time.sleep(30)
+    called = arguments[arguments.index("call") + 1:]
+    if "--" in called:
+        called.remove("--")
+    elif any(argument.startswith("-") for argument in called):
+        print("Call an IpcHandler function.")
+        sys.exit()
     with open(root / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if (root / "loading").exists():
@@ -39,14 +48,27 @@ if "ipc" in arguments:
         if not instance.exists():
             print("No running instances", file=sys.stderr)
             sys.exit(255)
-        state, function = instance.read_text(), arguments[arguments.index("launcher") + 1]
+        state, function = instance.read_text(), called[1]
         if function == "state":
             print(state)
         else:
             instance.write_text({{"open": "open", "close": "closed",
                                   "toggle": "closed" if state == "open" else "open"}}[function])
 elif "kill" in arguments:
-    instance.unlink()
+    if (root / "frozen").exists():
+        time.sleep(30)
+    left = [name for name in ("instance", "loading") if (root / name).exists()]
+    ending = root / "ending"
+    if ending.exists() and not left:
+        count = int(ending.read_text())
+        ending.write_text(str(count - 1)) if count > 1 else ending.unlink()
+        print("Socket Error QLocalSocket::ConnectionRefusedError", file=sys.stderr)
+        sys.exit(255)
+    if not left:
+        print(f'No running instances for "{{arguments[-1]}}"', file=sys.stderr)
+        sys.exit(255)
+    for name in (*left, "hang"):
+        (root / name).unlink(missing_ok=True)
 else:
     time.sleep(0.3)  # Long enough for a second caller to miss the instance as well.
     if (root / "broken").exists():
@@ -229,6 +251,38 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(self.run_launcher("status"), (0, "running\n", ""))
         self.assertEqual(self.run_launcher("stop"), (0, "", ""))
         self.assertIsNone(self.instance())
+
+    def test_stop_ends_an_instance_that_does_not_answer(self):
+        for problem in ("hang", "loading"):
+            with self.subTest(problem):
+                if problem == "hang":
+                    self.instance("closed")
+                (self.fake / problem).touch()
+                (self.fake / "ending").write_text("3")
+                self.assertEqual(self.run_launcher("stop"), (0, "", ""))
+                self.assertEqual({path.name for path in self.fake.iterdir()} - {"calls", "lock"}, set())
+                # Nothing is in the way of the next start.
+                self.assertEqual(self.run_launcher("toggle"), (0, "", ""))
+                self.assertEqual(self.instance(), "open")
+                self.run_launcher("stop")
+        self.assert_canonical()
+
+    def test_stop_gives_up_on_an_instance_that_never_ends(self):
+        self.instance("closed")
+        (self.fake / "frozen").touch()
+        begin = time.monotonic()
+        status, output, errors = self.run_launcher("stop")
+        self.assertEqual((status, output), (1, ""))
+        self.assertIn("still runs after 5 s", errors)
+        self.assertLess(time.monotonic() - begin, 8)
+
+    def test_a_monitor_name_is_never_an_option(self):
+        self.instance("closed")
+        for command, name in (("toggle", "-h"), ("toggle", "--help"), ("open", "-1")):
+            with self.subTest(name):
+                self.assertEqual(self.run_launcher(command, name), (0, "", ""))
+                self.assertEqual(self.functions()[-1], [command, name])
+        self.assertEqual((self.instance(), self.starts()), ("open", []))
 
     def test_flatpak_directories(self):
         own = str(self.home / FLATPAK)

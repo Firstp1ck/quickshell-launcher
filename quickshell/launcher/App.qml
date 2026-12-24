@@ -54,7 +54,7 @@ Rectangle {
     readonly property alias rows: list.rows
     readonly property alias selected: list.selected
     readonly property alias status: strip.text
-    readonly property alias clicksIgnored: clickGuard.running // shortly after the mode changed
+    readonly property alias clicksIgnored: clickGuard.running // shortly after other rows took the place of the clicked one
 
     readonly property string mainPlaceholder: "Search applications…"
     readonly property string hint: mode === "main" ? "Enter launches/opens submenu · Tab completes · Esc closes"
@@ -74,6 +74,9 @@ Rectangle {
         opened = false
         activation = null
         pause.stop()
+        // The window can still be shown, with a wait and points of the session that ends here.
+        settle()
+        unpainted = []
         reset()
         list.fill(mainRows)
         startWaiting()
@@ -137,7 +140,11 @@ Rectangle {
             if (mode === "main" && !text) mainRows = message.rows
             break
         case "effect":
-            if (shown && message.session === session && activation?.gen === message.gen) apply(message)
+            if (!shown || message.session !== session) break
+            if (activation?.gen === message.gen) apply(message)
+            // The action of a mode that was left has started all the same. It needs the keyboard and the screen that the
+            // window holds: a quick action runs right after this message and can take a screenshot.
+            else if (message.effect === "close") closeRequested()
             break
         case "status":
             notice = message.text ? {text: message.text, tone: message.tone} : null
@@ -162,10 +169,11 @@ Rectangle {
             stack = stack.concat({mode: mode, text: text, placeholder: placeholder, back: backLabel})
             enter(effect)
             clickGuard.restart()
-            query()
+            query(true)
         } else if (effect.effect === "text" && current) {
             replaceText(effect.text)
-            query()
+            clickGuard.restart()
+            query(true)
         }
     }
 
@@ -173,9 +181,10 @@ Rectangle {
         if (mode === "main") { closeRequested(); return }
         const earlier = stack[stack.length - 1]
         stack = stack.slice(0, -1)
+        activation = null // what it still answers belongs to the mode that is left
         enter(earlier)
         clickGuard.restart()
-        query()
+        query(true)
     }
 
     function enter(place) {
@@ -195,6 +204,8 @@ Rectangle {
 
     function edited(next) {
         if (next === text) return
+        next = field.joinLines()
+        if (next === text) return
         text = next
         query()
     }
@@ -209,6 +220,7 @@ Rectangle {
     }
 
     // A new generation makes the visible rows inactive at once, also while the pause for more keys lasts.
+    // Only typing can be followed by more keys, so everything else asks with `now`.
     function query(now) {
         generation += 1
         startWaiting()
@@ -235,7 +247,7 @@ Rectangle {
         send({op: "activate", session: session, gen: generation, row: index, key: key})
     }
 
-    // The second click of a double-click must not hit a row of the menu that the first one opened.
+    // The second click of a double-click must not hit a row of the list that the first one brought.
     function click(index) {
         if (!clickGuard.running) activate(index, "enter")
     }
@@ -311,7 +323,7 @@ Rectangle {
                 Layout.fillWidth: true
                 focus: true
                 placeholderText: app.placeholder
-                onTextChanged: if (!forgetting) app.edited(text)
+                onTextChanged: if (!adjusting) app.edited(text)
                 onStepped: down => list.step(down)
                 onActivated: key => app.activate(list.selected, key)
                 onEscaped: app.goBack()
