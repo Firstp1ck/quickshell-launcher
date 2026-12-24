@@ -107,8 +107,8 @@ class LiveTestCase(unittest.TestCase):
             "LAUNCHER_TRACE": str(self.trace_file),
             "LAUNCHER_OFFLINE": "1",
             "LAUNCHER_REPO_ROOT": str(self.home / "repos"),
-            "TERMINAL": "kitty",
-            "EDITOR": "sh",  # Has to exist, and every computer has this one.
+            "TERMINAL": "sh",
+            "EDITOR": "sh",  # Both have to exist, and every computer has this one.
         }
         self.opening = 0  # The line of the trace where the newest opening begins.
         self.mode, self.generation = "main", 0  # What settle() saw last.

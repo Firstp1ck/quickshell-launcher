@@ -680,7 +680,7 @@ class ActivationTests(QuietTestCase):
         repository = root / "project"
         (repository / ".git").mkdir(parents=True)
         self.store_repositories(repository)
-        self.fake_programs("nvim")
+        self.fake_programs("kitty", "nvim")
         helper = self.start()
         helper.open()
         helper.query("repos", "project")

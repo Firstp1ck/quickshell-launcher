@@ -1047,7 +1047,7 @@ class CarryOutTests(EngineTestCase):
     def test_actions_reach_the_adapter(self):
         clipboard_database(self.home / ".clipboard.sqlite", ["canary\nsecond line"])
         clip = self.only("clipboard", "")
-        self.fake_programs("nvim")
+        self.fake_programs("kitty", "nvim")
         repository = self.root / "repos/project"
         write_text(repository / ".git", "gitdir: /x")
         report = write_text(self.home / "report", "")
