@@ -10,7 +10,8 @@ root=$(dirname -- "$(dirname -- "$self")")
 # packaging/serve.sh fills it with a copy of the configuration.
 served=${QUICKSHELL_LAUNCHER_SERVED:-$root}
 config=$served/quickshell/launcher/shell.qml
-unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST
+held=${QUICKSHELL_LAUNCHER_LOCK:-}
+unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST QUICKSHELL_LAUNCHER_LOCK
 
 START_SECONDS=5
 CALL_SECONDS=5
@@ -82,8 +83,14 @@ add_flatpak_directories() {
 }
 
 # Hold the start lock until this process ends, so only one caller at a time starts or stops an instance.
+# packaging/install.py holds it already and passes its open file, which counts as the same holder.
 lock() {
-    exec 9>"${XDG_RUNTIME_DIR:?is not set}/quickshell-launcher.lock"
+    local file=${XDG_RUNTIME_DIR:?is not set}/quickshell-launcher.lock
+    if [[ -n $held && /proc/self/fd/$held -ef $file ]]; then
+        exec 9>&"$held" {held}>&-
+    else
+        exec 9>"$file"
+    fi
     flock -w $((START_SECONDS + CALL_SECONDS + END_SECONDS)) 9 || fail "another start or stop of the launcher does not end"
 }
 

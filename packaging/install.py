@@ -1,6 +1,8 @@
 """--install, --uninstall and --version of the AppImage: one unpacked copy and one command, for one user."""
 
 from contextlib import contextmanager
+import ctypes
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -23,6 +25,8 @@ SHELL_MARKER = "#!/bin/sh\n" + MARKER
 FOLDER_MARKER = ".quickshell-launcher"
 CONTROL_SECONDS = 40  # Longer than the limits inside bin/quickshell-launcher together.
 LOCK_SECONDS = 60
+RENAME_EXCHANGE = 2  # From linux/fs.h, for renameat2.
+AT_FDCWD = -100
 
 
 class InstallError(RuntimeError):
@@ -60,46 +64,68 @@ def owned_folder(path):
     return not path.is_symlink() and regular_file(marker) and marker.read_bytes() == MARKER.encode()
 
 
-def current(stream, path):
-    """Tell whether an open file is still the one at this path."""
+def lock_within(descriptor, deadline):
+    while True:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+
+
+def is_open_at(descriptor, path):
     try:
-        return os.path.samestat(os.fstat(stream.fileno()), path.lstat())
+        return os.path.samestat(os.fstat(descriptor), path.stat())
     except FileNotFoundError:
         return False
 
 
 @contextmanager
 def only_one(root):
-    """Keep other installations and removals out, and leave nothing of the lock behind."""
-    path = root / ".install-lock"
+    """Keep other installations and removals out. The directory itself is locked, so no lock file is needed."""
     deadline = time.monotonic() + LOCK_SECONDS
     while time.monotonic() < deadline:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
-            stream = path.open("a")
+            descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         except FileNotFoundError:
-            time.sleep(0.1)  # Another one ended here and removed the directory.
-            continue
-        with stream:
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                # The one before removes the file when it ends, and a lock on a removed file keeps nobody out.
-                locked = current(stream, path)
-            except BlockingIOError:
-                locked = False
-            if not locked:
-                time.sleep(0.1)
+            continue  # Another one ended here and removed the directory.
+        try:
+            # The one before may have removed the directory, and a lock on a removed one keeps nobody out.
+            if not lock_within(descriptor, deadline) or not is_open_at(descriptor, root):
                 continue
             try:
                 yield
             finally:
-                path.unlink(missing_ok=True)
                 try:
                     root.rmdir()
                 except OSError:
                     pass  # The installation is in there, or something that is not ours.
             return
+        finally:
+            os.close(descriptor)
     raise InstallError("Nothing was changed, because another installation or removal does not end")
+
+
+@contextmanager
+def no_starts():
+    """Hold the start lock of bin/quickshell-launcher, so that no launcher starts from files that are about to go.
+
+    Gives the descriptor of the lock, which `control` hands on, or None without a runtime directory.
+    """
+    if "QUICKSHELL_LAUNCHER_SERVED" not in os.environ:
+        yield None
+        return
+    path = Path(os.environ["QUICKSHELL_LAUNCHER_SERVED"]).with_name("quickshell-launcher.lock")
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        if not lock_within(descriptor, time.monotonic() + LOCK_SECONDS):
+            raise InstallError("Nothing was changed, because another start or stop of the launcher does not end")
+        yield descriptor
+    finally:
+        os.close(descriptor)
 
 
 def refuse_foreign_files():
@@ -110,12 +136,13 @@ def refuse_foreign_files():
         raise InstallError(f"This directory belongs to something else and is not touched: {app}")
 
 
-def control(app, command):
+def control(app, command, lock):
     """Call the launcher of an unpacked or mounted AppImage and return its exit status, output and errors."""
     # Not pipes: the instance that `start` leaves behind could keep them open.
     with tempfile.TemporaryFile("w+", errors="replace") as output, tempfile.TemporaryFile("w+", errors="replace") as errors:
         try:
             done = subprocess.run([str(app / "AppRun"), command], stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
+                                  pass_fds=[lock], env={**os.environ, "QUICKSHELL_LAUNCHER_LOCK": str(lock)},
                                   timeout=CONTROL_SECONDS)
         except subprocess.TimeoutExpired:
             raise InstallError(f"`{command}` of the launcher did not end within {CONTROL_SECONDS} s") from None
@@ -124,18 +151,51 @@ def control(app, command):
         return done.returncode, output.read().strip(), errors.read().strip()
 
 
-def stop_running(bundle):
-    """End a running launcher, whose files are about to go. Tell whether there was one."""
-    if "QUICKSHELL_LAUNCHER_SERVED" not in os.environ:
-        return False
-    # `status` also ends with 1 when an instance does not answer, and then prints no state.
-    stopped = control(bundle, "status")[1] == "stopped"
-    # Asked in any case, because an instance that still loads counts as stopped there.
-    status, _, errors = control(bundle, "stop")
-    # Where qs cannot run at all no instance runs either, and a failed try must stay removable.
-    if status and not (stopped and "qs was not found" in errors):
-        raise InstallError(f"Nothing was changed, because the running launcher did not stop. {errors}")
-    return not stopped
+def instance_is_left():
+    """Tell whether a launcher of an AppImage runs, without asking qs.
+
+    bin/quickshell-launcher marks every instance it starts, and neither the helper nor the programs that the launcher
+    starts have both variables.
+    """
+    served = os.environ.get("QUICKSHELL_LAUNCHER_SERVED")
+    for directory in Path("/proc").glob("[0-9]*"):
+        try:
+            if directory.stat().st_uid != os.getuid():
+                continue
+            entries = (directory / "environ").read_bytes().split(b"\0")
+        except OSError:
+            continue  # It ended, or it may not be read.
+        variables = dict(entry.split(b"=", 1) for entry in entries if b"=" in entry)
+        # Without a runtime directory of our own, that of the instance is not known.
+        if b"QUICKSHELL_LAUNCHER_START" in variables and b"QUICKSHELL_LAUNCHER_SERVED" in variables and (
+                served is None or variables[b"QUICKSHELL_LAUNCHER_SERVED"] == os.fsencode(served)):
+            return True
+    return False
+
+
+def stop_running(app, bundle, lock):
+    """End a running launcher, whose files are about to go. Tell whether there was one.
+
+    The installed copy is asked first, because its qs is the one that most likely started the instance.
+    """
+    problem = None
+    for each in (app, bundle) if lock is not None else ():
+        if not (each / "AppRun").is_file():
+            continue
+        # `status` also ends with 1 when an instance does not answer, and then prints no state.
+        stopped = control(each, "status", lock)[1] == "stopped"
+        # Asked in any case, because an instance that still loads counts as stopped there.
+        status, _, errors = control(each, "stop", lock)
+        if not status:
+            return not stopped
+        if "qs was not found" not in errors:
+            problem = errors
+    if problem:
+        raise InstallError(f"Nothing was changed, because the running launcher did not stop. {problem}")
+    if instance_is_left():
+        raise InstallError("Nothing was changed, because a launcher runs and cannot be stopped from here. "
+                           "Run `quickshell-launcher stop` in your desktop session first")
+    return False
 
 
 def remove_folder(path):
@@ -169,17 +229,88 @@ def staging(root):
     return staged
 
 
-def write_command(app):
+def command_text(app):
+    return SHELL_MARKER + f'exec {shlex.quote(str(app / "AppRun"))} "$@"\n'
+
+
+def write_command(text):
     path = command_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=".quickshell-launcher-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w") as stream:
-            stream.write(SHELL_MARKER + f'exec {shlex.quote(str(app / "AppRun"))} "$@"\n')
+            stream.write(text)
         os.chmod(name, 0o755)
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def exchange(first, second):
+    """Swap two directories in one step. Tell whether the file system can do that."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "renameat2"):
+        return False
+    if not libc.renameat2(AT_FDCWD, os.fsencode(first), AT_FDCWD, os.fsencode(second), RENAME_EXCHANGE):
+        return True
+    problem = ctypes.get_errno()
+    if problem in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, errno.EXDEV):
+        return False
+    raise OSError(problem, os.strerror(problem), str(first))
+
+
+def put_in_place(app, staged):
+    """Move the new copy to its place. The one that was there is in `new` or `old` afterwards."""
+    if exists(app):
+        if exchange(staged / "new", app):
+            return
+        # `recover` brings the old copy back if this ends between the two steps.
+        app.rename(staged / "old")
+    (staged / "new").rename(app)
+
+
+def put_back(app, staged, new):
+    """Undo `put_in_place`, wherever it stopped. `new` is the result of stat for the new copy."""
+    if exists(app) and os.path.samestat(app.stat(), new):
+        if exists(staged / "new"):
+            # Under this name `recover` brings it back if this ends between the next two steps.
+            (staged / "new").rename(staged / "old")
+        app.rename(staged / "failed")
+    if not exists(app) and exists(staged / "old"):
+        (staged / "old").rename(app)
+
+
+def start_again(app, lock):
+    try:
+        return control(app, "start", lock)[0] == 0
+    except InstallError:
+        return False
+
+
+def replace(app, staged, bundle, lock):
+    """Swap the copies while no launcher can start, and undo everything when a step fails."""
+    new = (staged / "new").stat()
+    command = command_path().read_text() if exists(command_path()) else None
+    restart = stop_running(app, bundle, lock)
+    try:
+        put_in_place(app, staged)
+        write_command(command_text(app))
+        if restart:
+            status, _, errors = control(app, "start", lock)
+            if status:
+                raise InstallError(f"The new version did not start. {errors}")
+    except (Exception, KeyboardInterrupt) as error:
+        put_back(app, staged, new)
+        if command is None:
+            command_path().unlink(missing_ok=True)
+        elif command_path().read_text() != command:
+            write_command(command)
+        note = ""
+        if restart and not (exists(app) and start_again(app, lock)):
+            note = " The launcher does not run now."
+        raise InstallError(f"Nothing was installed, and what was there before is back.{note} "
+                           f"{str(error) or 'It was interrupted.'}") from error
+    return restart
 
 
 def install(bundle):
@@ -189,41 +320,35 @@ def install(bundle):
     refuse_foreign_files()
     recover(root)
     if app.resolve() == bundle:
-        write_command(app)
+        write_command(command_text(app))
         return False
     staged = staging(root)
     try:
         # What takes long or can fail for lack of space comes before the running launcher is stopped.
         shutil.copytree(bundle, staged / "new", symlinks=True)
         (staged / "new" / FOLDER_MARKER).write_text(MARKER)
-        restart = stop_running(bundle)
-        if app.exists():
-            app.rename(staged / "old")
-        (staged / "new").rename(app)
+        with no_starts() as lock:
+            return replace(app, staged, bundle, lock)
     finally:
         end_staging(app, staged)
-    write_command(app)
-    if restart:
-        status, _, errors = control(app, "start")
-        if status:
-            raise InstallError(f"The launcher is installed, but it did not start again. {errors}")
-    return restart
 
 
 def uninstall(bundle):
     root = data_folder()
+    app = root / "app"
     refuse_foreign_files()
     recover(root)
-    if not exists(root / "app") and not exists(command_path()):
+    if not exists(app) and not exists(command_path()):
         raise InstallError(f"There is no installation in {root}.")
-    stop_running(bundle)
-    command_path().unlink(missing_ok=True)
-    if exists(root / "app"):
-        # Moved first, because an interrupted removal could take the marker and leave the rest. Not to `old`, which
-        # the next run would bring back.
-        staged = staging(root)
-        (root / "app").rename(staged / "removed")
-        remove_folder(staged)
+    with no_starts() as lock:
+        stop_running(app, bundle, lock)
+        command_path().unlink(missing_ok=True)
+        if exists(app):
+            # Moved first, because an interrupted removal could take the marker and leave the rest. Not to `old`, which
+            # the next run would bring back.
+            staged = staging(root)
+            app.rename(staged / "removed")
+            remove_folder(staged)
 
 
 def main(arguments):
