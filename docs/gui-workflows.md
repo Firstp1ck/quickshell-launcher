@@ -66,7 +66,7 @@
 | Carry an amount into a conversion | PASS |
 | Search files without an index | PASS |
 | Press Enter too early | PASS |
-| Handle a file that was deleted after it was listed | FAIL |
+| Handle a file that was deleted after it was listed | FIXED |
 | Convert with cached rates and no network | PASS |
 | Recover from a failed rate download | PASS |
 | Paste a long or multi-line text | PASS |
