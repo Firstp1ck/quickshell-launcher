@@ -43,6 +43,7 @@
 - Use rates that another program replaced: convert, close, let the rate cache be replaced, reopen and convert again; the result and its date come from the new rates.
 - Type while the search restarts: the helper stops, close and reopen, type at once; the rows for the new text appear when the search is back.
 - Recover after the search stopped three times: reopen after "Search is unavailable", search an application, press Enter; the search runs again and the application starts.
+- Search files when no index can be built: name a folder that does not exist in the search roots, open the launcher and type a file name; the list says that file suggestions are unavailable and why, and works again after the roots are corrected and the launcher is reopened.
 
 ## Workflows tested
 
@@ -79,13 +80,14 @@
 | Paste a long or multi-line text | PASS |
 | Undo an edit | PASS |
 | Use a small screen | PASS |
-| Keep searching files when the index disappears | FAIL |
+| Keep searching files when the index disappears | FIXED |
 | Open a folder from a completed path | PASS |
 | Recover from a repository that moved | PASS |
 | Recover from an expired clipboard entry | PASS |
 | Use rates that another program replaced | PASS |
 | Type while the search restarts | PASS |
 | Recover after the search stopped three times | PASS |
+| Search files when no index can be built | PASS |
 
 ## Potential workflows
 
