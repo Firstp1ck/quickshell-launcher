@@ -1,0 +1,122 @@
+import json
+import re
+import unittest
+
+from backend import engine, protocol
+from tests.support import PROJECT
+
+
+FIXTURES = sorted((PROJECT / "tests/fixtures/protocol").glob("*.json"))
+REQUESTS = {
+    "open": {"op": "open", "session": 1},
+    "query": {"op": "query", "session": 1, "gen": 1, "mode": "files", "text": ""},
+    "activate": {"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "tab"},
+    "close": {"op": "close", "session": 1},
+}
+EVENTS = {
+    "ready": {"event": "ready", "protocol": 1},
+    "rows": {"event": "rows", "session": 1, "gen": 0, "rows": [{"kind": "app", "title": "Editor"}]},
+    "effect mode": {"event": "effect", "session": 1, "gen": 1, "effect": "mode", "mode": "files", "text": "",
+                    "placeholder": "Search…", "back": "← Back"},
+    "effect text": {"event": "effect", "session": 1, "gen": 1, "effect": "text", "text": "10 CHF"},
+    "effect close": {"event": "effect", "session": 1, "gen": 1, "effect": "close"},
+    "effect error": {"event": "effect", "session": 1, "gen": 1, "effect": "error", "message": "Gone"},
+    "effect none": {"event": "effect", "session": 1, "gen": 1, "effect": "none"},
+    "status": {"event": "status", "text": "", "tone": "info"},
+    "changed": {"event": "changed", "modes": ["files"]},
+    "error": {"event": "error", "message": "Unknown request: x"},
+}
+
+
+class ProtocolTestCase(unittest.TestCase):
+    def assert_rejected(self, validate, message, reason):
+        with self.assertRaisesRegex(protocol.ProtocolError, reason):
+            validate(message)
+
+
+class ContractTests(ProtocolTestCase):
+    def test_every_example_of_the_document(self):
+        examples = re.findall(r"```json\n(.*?)```", (PROJECT / "docs/protocol.md").read_text(), re.DOTALL)
+        names = set()
+        for example in examples:
+            message = json.loads(example)
+            with self.subTest(message):
+                (protocol.validate_request if "op" in message else protocol.validate_event)(message)
+            names.add(message.get("op") or message["event"])
+        self.assertEqual(names, set(protocol.REQUESTS) | set(protocol.EVENTS))
+
+    def test_every_message_of_the_fixtures(self):
+        self.assertTrue(FIXTURES)
+        for path in FIXTURES:
+            for number, step in enumerate(json.loads(path.read_text())["steps"]):
+                with self.subTest(path.name, step=number):
+                    if "send" in step:
+                        protocol.validate_request(step["send"])
+                    if "receive" in step:
+                        protocol.validate_event(step["receive"])
+
+
+class ValidationTests(ProtocolTestCase):
+    def test_every_field_is_required_and_typed(self):
+        for messages, validate in ((REQUESTS, protocol.validate_request), (EVENTS, protocol.validate_event)):
+            for name, message in messages.items():
+                validate({**message, "unknown": [1]})
+                for field in message:
+                    with self.subTest(name, field=field):
+                        self.assert_rejected(validate, {key: value for key, value in message.items() if key != field},
+                                             field)
+                        for wrong in (None, {}, 1.5, True):
+                            self.assert_rejected(validate, {**message, field: wrong}, field)
+
+    def test_values_outside_the_allowed_ones(self):
+        self.assert_rejected(protocol.validate_request, {**REQUESTS["activate"], "key": "space"}, "enter, tab")
+        self.assert_rejected(protocol.validate_request, {"op": "frobnicate"}, "^Unknown request: frobnicate$")
+        self.assert_rejected(protocol.validate_event, {"event": "rows2"}, "^Unknown event: rows2$")
+        self.assert_rejected(protocol.validate_event, {**EVENTS["effect none"], "effect": "explode"}, "effect must be")
+        self.assert_rejected(protocol.validate_event, {**EVENTS["status"], "tone": "loud"}, "tone must be")
+        self.assert_rejected(protocol.validate_event, {**EVENTS["changed"], "modes": [1]}, "modes")
+        for value in ([], "open", None):
+            self.assert_rejected(protocol.validate_request, value, "JSON object")
+
+    def test_rows(self):
+        def check(*rows):
+            protocol.validate_event({**EVENTS["rows"], "rows": list(rows)})
+        for kind in protocol.ROW_KINDS:
+            check({"kind": kind, "title": "x", "detail": "y"})
+        check({"kind": "app", "title": "x", "icon": "y"}, {"kind": "message", "title": "x", "tone": "warning"})
+        for row, reason in (({"title": "x"}, "missing field kind"), ({"kind": "path"}, "missing field title"),
+                            ({"kind": "folder", "title": "x"}, "kind must be"), ({"kind": "path", "title": 1}, "title"),
+                            ({"kind": "path", "title": "x", "detail": None}, "detail"),
+                            ({"kind": "path", "title": "x", "icon": "y"}, "icon belongs to app"),
+                            ({"kind": "path", "title": "x", "tone": "info"}, "tone belongs to message"),
+                            ({"kind": "message", "title": "x", "tone": "loud"}, "tone must be"), ("x", "JSON object")):
+            with self.subTest(row=row):
+                self.assert_rejected(lambda value: check(value), row, reason)
+        self.assert_rejected(lambda _: check(), None, "empty result")
+
+    def test_errors_do_not_quote_the_content_of_fields(self):
+        for changes in ({"mode": ["secret"]}, {"gen": "secret"}):
+            with self.assertRaises(protocol.ProtocolError) as caught:
+                protocol.validate_request({**REQUESTS["query"], "text": "secret", **changes})
+            self.assertNotIn("secret", str(caught.exception))
+
+    def test_engine_rows_and_effects_have_a_place_in_the_protocol(self):
+        rows = [row for mode in ("main", "conversions", "convert:weight", "quick-actions", "quick:session")
+                for row in engine.SearchEngine().suggestions("", mode=mode)]
+        self.assertLessEqual({row.kind for row in rows}, protocol.ROW_KINDS)
+
+
+class EncodingTests(ProtocolTestCase):
+    def test_one_utf8_line(self):
+        line = protocol.encode({"event": "status", "text": "a\nb\r\u2028 ← ü", "tone": "info"})
+        self.assertEqual((line.count(b"\n"), line[-1:]), (1, b"\n"))
+        self.assertNotIn(b"\r", line)
+        self.assertEqual(json.loads(line)["text"], "a\nb\r\u2028 ← ü")
+
+    def test_invalid_unicode_is_replaced(self):
+        self.assertEqual(json.loads(protocol.encode({"title": "caf\udce9"})), {"title": "caf?"})
+
+    def test_decoding_reports_what_is_wrong(self):
+        self.assertEqual(protocol.decode_request(b'{"op":"open","session":3}\n'), {"op": "open", "session": 3})
+        for line in (b"\n", b"{", b"\xff\n", b"[" * 100_000):
+            self.assert_rejected(protocol.decode_request, line, "not valid JSON")

@@ -1,0 +1,783 @@
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+from backend import engine
+from tests.support import (PROJECT, STUBBORN_PROGRAM, clipboard_database, desktop_entry, file_index, rate_cache,
+                           rate_source, wait_until, write_executable, write_text)
+from tests.support.helper import HelperTestCase, is_running
+
+
+MENUS = ["Find files and directories", "Search the web", "Convert currencies and units", "Calculate",
+         "Clipboard history", "Repositories", "Quick actions"]
+RATE_MODES = ["conversions", "convert:", "calculator"]
+OFFLINE = {"text": "Offline · using cached rates; connect and press Enter/Tab to retry missing rates", "tone": "warning"}
+NONE = {"effect": "none"}
+CLOSE = {"effect": "close"}
+# Keeps writing to the output it got, and keeps that output open.
+NOISY_PROGRAM = f"""#!{sys.executable} -B
+import os, sys, time
+def noise():
+    for stream in (1, 2):
+        try:
+            os.write(stream, b'not a protocol line\\n')
+        except OSError:
+            pass
+noise()
+name = os.environ['FAKE_CAPTURE'] + '/noisy'
+with open(name + '.new', 'w') as output:
+    output.write(str(os.getpid()))
+os.rename(name + '.new', name)
+deadline = time.monotonic() + 20
+while time.monotonic() < deadline:
+    noise()
+    time.sleep(0.05)
+"""
+# Like wl-copy: takes the text, leaves a process behind that serves it, and returns.
+SERVING_COPY = NOISY_PROGRAM.replace("noise()\nname", """
+with open(os.environ['FAKE_CAPTURE'] + '/copied', 'wb') as output:
+    output.write(sys.stdin.buffer.read())
+if os.fork():
+    os._exit(0)
+name""")
+
+
+def titles(rows):
+    return [row["title"] for row in rows]
+
+
+def index_of(rows, **fields):
+    return next(index for index, row in enumerate(rows)
+                if all(row.get(name) == value for name, value in fields.items()))
+
+
+class QuietTestCase(HelperTestCase):
+    """Fresh caches, so that opening finds nothing to refresh and only asked events arrive."""
+
+    def setUp(self):
+        super().setUp()
+        self.store_rates()
+        self.report = write_text(self.home / "report.txt", "")
+        file_index(self.cache, [self.report, self.home / "reports-old"], [self.home])
+
+    def store_rates(self, codes=engine.CURRENCIES, **changes):
+        write_text(self.cache / "exchange-rates.json", json.dumps(rate_cache(codes, **changes)))
+
+    def store_repositories(self, *paths):
+        write_text(self.cache / "repositories.json", json.dumps({"paths": [str(path) for path in paths]}))
+
+    def scan_root(self):
+        # The scan leaves out paths with a part named tmp, so the usual temporary directory is no use.
+        directory = tempfile.TemporaryDirectory(prefix=".repository-test-", dir=PROJECT)
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        if not engine.repository_path_allowed(str(root)):
+            self.skipTest(f"the checkout is below a directory that the repository scan excludes: {root}")
+        os.environ["LAUNCHER_REPO_ROOT"] = str(root)
+        return root
+
+    def usage(self):
+        path = self.state / "submenu-usage.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+
+class StartTests(QuietTestCase):
+    def test_ready_is_the_only_line_before_a_request(self):
+        helper = self.start()
+        helper.fence()
+        self.assertEqual(helper.events, [{"event": "ready", "protocol": 1},
+                                         {"event": "error", "message": "Unknown request: fence"}])
+
+    def test_no_child_can_inherit_a_protocol_descriptor(self):
+        helper = self.start()
+        directory = Path(f"/proc/{helper.process.pid}")
+        targets = {path.name: os.readlink(path) for path in (directory / "fd").iterdir()}
+        self.assertEqual((targets["0"], targets["1"]), ("/dev/null", "/dev/null"))
+        pipes = {os.readlink(f"/proc/self/fd/{pipe.fileno()}") for pipe in (helper.process.stdin, helper.process.stdout)}
+        copies = [number for number, target in targets.items() if target in pipes]
+        self.assertEqual(len(copies), 2)
+        for number in copies:
+            flags = re.search(r"^flags:\s*(\d+)", (directory / "fdinfo" / number).read_text(), re.MULTILINE)
+            self.assertTrue(int(flags[1], 8) & os.O_CLOEXEC, targets[number])
+
+    def test_helper_has_its_own_session_and_works_in_the_home_directory(self):
+        helper = self.start()
+        self.assertEqual(os.getsid(helper.process.pid), helper.process.pid)
+        self.assertEqual(os.readlink(f"/proc/{helper.process.pid}/cwd"), str(self.home))
+
+    def test_open_answers_with_the_menus_and_then_the_applications(self):
+        desktop_entry(self.system, "z", title="Zz Editor", extra="Exec=true\nComment=Edits text\nIcon=zz-icon\n")
+        desktop_entry(self.system, "a", title="Aa Player")
+        rows = self.start().open()
+        self.assertEqual(titles(rows[:7]), MENUS)
+        self.assertEqual([row["kind"] for row in rows], ["submenu"] * 7 + ["app"] * (len(rows) - 7))
+        own = [row for row in rows if row["title"] in ("Zz Editor", "Aa Player")]
+        self.assertEqual(own, [{"kind": "app", "title": "Aa Player"},
+                               {"kind": "app", "title": "Zz Editor", "detail": "Edits text", "icon": "zz-icon"}])
+
+    def test_new_desktop_entries_are_announced_after_an_opening(self):
+        desktop_entry(self.system, "old", title="Old Program")
+        helper = self.start()
+        self.assertNotIn("New Program", titles(helper.open()))
+        desktop_entry(self.system, "new", title="New Program")
+
+        def announced():
+            # GLib notices a new file with a delay of up to two seconds.
+            helper.open()
+            helper.fence()
+            return any(event["event"] == "changed" for event in helper.events)
+        wait_until(announced, timeout=10)
+        self.assertEqual(helper.wait(event="changed"), {"event": "changed", "modes": ["main"]})
+        self.assertIn("New Program", titles(helper.query("main")))
+
+    def test_malformed_action_adapter_ends_the_start(self):
+        os.environ["LAUNCHER_ACTIONS"] = "live"
+        result = subprocess.run([sys.executable, "-B", "-m", "backend.helper"], cwd=PROJECT, input=b"",
+                                capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertIn(b"LAUNCHER_ACTIONS must be record:<file>", result.stderr)
+
+    def test_wofi_histories_are_imported_and_a_failed_import_is_only_reported(self):
+        write_text(self.wofi_state / "submenu-usage.json", json.dumps({"calculator": 5}))
+        self.assertEqual(self.start().open()[0]["title"], "Calculate")
+
+        write_text(self.state / "import.json", "damaged")
+        self.assertEqual(titles(self.start().open())[0], "Calculate")
+        self.assertIn("Launcher import: ", self.stderr.read_text())
+
+
+class QueryTests(QuietTestCase):
+    def test_every_mode(self):
+        desktop_entry(self.system, "probe", title="Zebra Probe")
+        clipboard_database(self.home / ".clipboard.sqlite", ["first note", "second note"])
+        self.store_repositories("/opt/alpha", "/opt/beta")
+        helper = self.start()
+        helper.open()
+        self.assertEqual(helper.query("main", "zebrap")[0], {"kind": "app", "title": "Zebra Probe"})
+        self.assertEqual(helper.query("files", "reptxt"),
+                         [{"kind": "path", "title": "File: report.txt", "detail": str(self.report)}])
+        self.assertEqual(helper.query("web", "two words"), [{"kind": "web", "title": "Search the web: two words"}])
+        self.assertEqual(helper.query("calculator", "6*10"), [{"kind": "copy", "title": "= 60", "detail": "6*10"}])
+        self.assertEqual(helper.query("clipboard"), [{"kind": "clipboard", "title": "second note"},
+                                                     {"kind": "clipboard", "title": "first note"}])
+        self.assertEqual(titles(helper.query("clipboard", "first")), ["first note"])
+        self.assertEqual(helper.query("repos", "beta")[0], {"kind": "repo", "title": "/opt/beta", "detail": "/opt/beta"})
+        self.assertEqual(helper.query("quick-actions", "suspend")[0],
+                         {"kind": "action", "title": "Suspend", "detail": "Put the system to sleep"})
+        self.assertEqual(titles(helper.query("quick:audio")), ["Mute/unmute speakers", "Mute/unmute microphone"])
+        self.assertEqual(titles(helper.query("conversions"))[:3], ["Currency", "Weight", "Length"])
+        self.assertEqual(helper.query("convert:length", "1 km to m")[0]["title"], "m — Metre: 1000 m")
+        # 10 / 0.95, the rate of the support data.
+        self.assertEqual(helper.query("conversions", "10 CHF to EUR")[0]["title"], "EUR — Euro: 10.53 EUR")
+
+    def test_no_match_is_one_message_row(self):
+        helper = self.start()
+        helper.open()
+        self.assertEqual(helper.query("main", "qqxxqqxx"), [{"kind": "message", "title": "No fuzzy matches"}])
+
+    def test_file_names_that_are_not_unicode_are_shown_and_still_open(self):
+        name = os.path.join(os.fsencode(self.home), b"caf\xe9.txt")
+        with open(name, "wb"):
+            pass
+        write_text(self.state / "path-history.json", json.dumps({os.fsdecode(name): 1}))
+        helper = self.start()
+        helper.open()
+        self.assertEqual(helper.query("files")[0]["title"], "File: caf?.txt")
+        self.assertEqual(helper.activate(0), CLOSE)
+        self.assertEqual(self.intents()[0]["argv"], ["xdg-open", os.fsdecode(name)])
+
+    def test_queries_of_closed_and_older_sessions_are_ignored(self):
+        helper = self.start()
+        helper.send("query", session=1, gen=1, mode="web", text="before any opening")
+        helper.open()
+        helper.open()
+        helper.send("query", session=1, gen=1, mode="web", text="older")
+        self.assertEqual(titles(helper.query("web", "current")), ["Search the web: current"])
+        helper.send("query", session=2, gen=1, mode="web", text="same generation again")
+        helper.close()
+        helper.send("query", session=2, gen=2, mode="web", text="closed")
+        helper.open()
+        helper.query("web", "fence")  # Queries are answered in order, so nothing can follow.
+        self.assertEqual([titles(event["rows"])[0] for event in helper.events
+                          if event["event"] == "rows" and event["gen"]],
+                         ["Search the web: current", "Search the web: fence"])
+
+    def test_superseded_query_is_never_answered_and_its_child_ends(self):
+        self.hold("slow")
+        desktop_entry(self.system, "probe", title="Zebra Probe")
+        helper = self.start()
+        helper.open()
+        helper.send_query("main", "slow")
+        child = self.wait_held("fzf", "slow")
+        self.assertEqual(helper.query("main", "zebra")[0]["title"], "Zebra Probe")
+        self.assertFalse(is_running(child))
+        helper.send_query("main", "slow")
+        child = self.wait_held("fzf", "slow", count=2)
+        helper.close()
+        wait_until(lambda: not is_running(child), message="closing did not end the search")
+        helper.open()
+        helper.query("web", "fence")
+        answered = [(event["session"], event["gen"]) for event in helper.events if event["event"] == "rows"]
+        self.assertEqual(answered, [(1, 0), (1, 2), (2, 0), (2, 1)])
+
+    def test_failing_query_is_one_error_row_and_the_helper_goes_on(self):
+        helper = self.start()
+        helper.open()
+        self.assertEqual(helper.query("nowhere", "x"),
+                         [{"kind": "message", "title": "Search unavailable",
+                           "detail": "Unknown launcher mode: nowhere", "tone": "error"}])
+        self.assertEqual(titles(helper.query("web", "x")), ["Search the web: x"])
+
+
+class RequestTests(QuietTestCase):
+    def test_requests_that_cannot_be_understood(self):
+        helper = self.start()
+        helper.open()
+        for line, message in ((b"{not json\n", "Request is not valid JSON"),
+                              (b"\xff\xfe\n", "Request is not valid JSON"),
+                              (b"[1]\n", "Request must be a JSON object"),
+                              (b'{"op": "frobnicate"}\n', "Unknown request: frobnicate"),
+                              (b'{"op": "query", "session": 1, "gen": 1, "mode": "web"}\n', "query: missing field text"),
+                              (b'{"op": "open", "session": "2"}\n', "open: session must be an integer")):
+            with self.subTest(line=line):
+                since = len(helper.events)
+                helper.write(line)
+                self.assertEqual(helper.wait(since), {"event": "error", "message": message})
+        self.assertEqual(titles(helper.query("web", "still here")), ["Search the web: still here"])
+
+
+class ActivationGuardTests(QuietTestCase):
+    def test_everything_but_a_shown_row_of_the_newest_generation_gives_none(self):
+        self.hold("slow")
+        desktop_entry(self.system, "probe", title="Zebra Probe")
+        helper = self.start()
+        helper.open()
+        count = len(helper.query("web", "words"))
+        self.assertEqual(count, 1)
+        for changes in ({"session": 2}, {"session": 0}, {"gen": 0}, {"gen": 2}, {"row": 1}, {"row": -1}):
+            with self.subTest(changes):
+                self.assertEqual(helper.activate(**{"row": 0, **changes}), NONE)
+        self.assertEqual(helper.query("web")[0]["kind"], "message")
+        self.assertEqual((helper.activate(0), helper.activate(0, "tab")), (NONE, NONE))
+
+        helper.query("web", "words")
+        helper.send_query("main", "slow")
+        self.wait_held("fzf", "slow")
+        self.assertEqual(helper.activate(0), NONE)  # Not answered yet.
+        self.assertEqual(helper.activate(0, gen=helper.gen - 1), NONE)
+
+        helper.query("web", "words")
+        helper.close()
+        self.assertEqual(helper.activate(0), NONE)
+        self.assertEqual(self.intents(), [])
+        self.assertEqual(self.usage(), {})
+
+
+class ActivationTests(QuietTestCase):
+    def intent(self):
+        """Return the newest recorded intent without its time."""
+        return {name: value for name, value in self.intents()[-1].items() if name != "ts"}
+
+    def test_menus_and_sources_open_with_both_keys_and_count_as_used(self):
+        helper = self.start()
+        cases = (
+            ("main", "", "Calculate", "calculator", "", "Calculate: 6*10 · sqrt(81)…", "← Back", {"calculator"}),
+            ("conversions", "10", "Currency", "convert:currency", "10 ",
+             "Currency: select a source, or type an amount and unit…", "← Conversions",
+             {"convert:currency", "conversions"}),
+            ("quick-actions", "", "Audio", "quick:audio", "", "Audio: search actions…", "← Quick Actions",
+             {"quick:audio", "quick-actions"}),
+            ("conversions", "2 swiss", "CHF — Swiss franc", "convert:currency", "2 CHF to ",
+             "Currency: select a source, or type an amount and unit…", "← Conversions",
+             {"convert:currency", "conversions"}),
+        )
+        for mode, text, title, target, completion, placeholder, back, used in cases:
+            for key in ("enter", "tab"):
+                with self.subTest(title=title, key=key):
+                    (self.state / "submenu-usage.json").unlink(missing_ok=True)
+                    helper.open()
+                    rows = helper.query(mode, text)
+                    self.assertEqual(helper.activate(index_of(rows, title=title), key),
+                                     {"effect": "mode", "mode": target, "text": completion,
+                                      "placeholder": placeholder, "back": back})
+                    before = self.usage()
+                    self.assertEqual(set(before), used)
+                    # Going back is only a query for the earlier mode.
+                    helper.query(target, completion)
+                    helper.query(mode, text)
+                    self.assertEqual(self.usage(), before)
+        self.assertEqual(self.intents(), [])
+
+    def test_activation_of_the_first_rows(self):
+        helper = self.start()
+        helper.open()
+        self.assertEqual(helper.activate(3)["mode"], "calculator")
+
+    def test_completions_only_fill_the_field(self):
+        helper = self.start()
+        helper.open()
+        for key in ("enter", "tab"):
+            row = index_of(helper.query("conversions", "10 CHR to EUR"), title="10 CHF to EUR", kind="complete")
+            self.assertEqual(helper.activate(row, key), {"effect": "text", "text": "10 CHF to EUR"})
+        self.assertEqual(self.intents(), [])
+
+    def test_rows_with_an_action(self):
+        desktop_entry(self.system, "probe", title="Zebra Probe")
+        clipboard_database(self.home / ".clipboard.sqlite", ["copied text"])
+        repository = self.root / "repos/project"
+        (repository / ".git").mkdir(parents=True)
+        self.store_repositories("/opt/unused")
+        directory = self.home / "folder"
+        directory.mkdir()
+        file_index(self.cache, [self.report, directory], [self.home])
+
+        def digest(text):
+            return {"action": "copy", "argv": ["wl-copy", "--type", "text/plain"], "length": len(text.encode()),
+                    "sha256": hashlib.sha256(text.encode()).hexdigest()}
+        cases = (
+            ("main", "zebra", "Zebra Probe", {"action": "start-application", "id": "probe.desktop"}),
+            ("calculator", "6*10", None, digest("60")),
+            ("clipboard", "", None, digest("copied text")),
+            ("files", "report", str(self.report),
+             {"action": "open-path", "argv": ["xdg-open", str(self.report)]}),
+            ("files", "folder", str(directory), {"action": "open-path", "argv": ["dolphin", str(directory)]}),
+            ("web", "a & b", None,
+             {"action": "web-search", "argv": ["xdg-open", "https://duckduckgo.com/?q=a+%26+b"]}),
+        )
+        helper = self.start()
+        helper.open()
+        for mode, text, completion, intent in cases:
+            with self.subTest(mode=mode, text=text):
+                helper.query(mode, text)
+                expected = {"effect": "text", "text": completion or text}
+                self.assertEqual(helper.activate(0, "tab"), NONE if mode in ("clipboard", "web") else expected)
+                count = len(self.intents())
+                self.assertEqual(helper.activate(0), CLOSE)
+                self.assertEqual((len(self.intents()), self.intent()), (count + 1, intent))
+        self.assertEqual(set(json.loads((self.state / "path-history.json").read_text())),
+                         {str(self.report), str(directory)})
+
+    def test_repository(self):
+        root = self.scan_root()
+        repository = root / "project"
+        (repository / ".git").mkdir(parents=True)
+        self.store_repositories(repository)
+        helper = self.start()
+        helper.open()
+        helper.query("repos", "project")
+        self.assertEqual(helper.activate(0, "tab"), NONE)
+        self.assertEqual(helper.activate(0), CLOSE)
+        self.assertEqual(self.intent(), {"action": "open-repository", "argv":
+                                         ["kitty", "--working-directory", str(repository), "-e", "nvim", "."]})
+        (repository / ".git").rmdir()
+        self.assertEqual(helper.activate(0), {"effect": "error",
+                                              "message": "This repository no longer exists; reopen to refresh"})
+        self.assertEqual(len(self.intents()), 1)
+
+    def test_vanished_targets_keep_the_window_open_and_record_nothing(self):
+        clipboard = clipboard_database(self.home / ".clipboard.sqlite", ["old"])
+        helper = self.start()
+        helper.open()
+        helper.query("files", "report.txt")
+        self.report.unlink()
+        self.assertEqual(helper.activate(0), {"effect": "error", "message":
+                                              "This path no longer exists; reopen to refresh suggestions"})
+        helper.query("clipboard")
+        clipboard.unlink()
+        clipboard_database(clipboard, [])
+        self.assertEqual(helper.activate(0), {"effect": "error", "message":
+                                              "This clipboard entry has expired; search again"})
+        self.assertEqual(self.intents(), [])
+        self.assertFalse((self.state / "path-history.json").exists())
+
+    def test_quick_action_closes_first_and_runs_later(self):
+        os.environ["LAUNCHER_TRACE"] = str(self.root / "trace.jsonl")
+        helper = self.start()
+        helper.open()
+        row = index_of(helper.query("quick:audio"), title="Mute/unmute speakers")
+        self.assertEqual(helper.activate(row, "tab"), NONE)
+        self.assertEqual(helper.activate(row), CLOSE)
+        first, second = wait_until(lambda: self.intents() if len(self.intents()) == 2 else None)
+        self.assertEqual((first["action"], first["name"]), ("quick-action", "mute-output"))
+        self.assertEqual((second["action"], second["argv"]),
+                         ("quick-action-command", ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]))
+        closed = [json.loads(line) for line in (self.root / "trace.jsonl").read_text().splitlines()
+                  if json.loads(line).get("event") == "effect"][-1]["ts"]
+        self.assertLess(closed, first["ts"])
+        self.assertGreaterEqual(second["ts"] - first["ts"], 200_000_000)
+
+
+class RateTests(QuietTestCase):
+    def test_fetch_row_downloads_and_the_repeated_query_converts(self):
+        self.store_rates({"EUR", "CHF"})
+        del os.environ["LAUNCHER_OFFLINE"]
+        # Fails at first, so the refresh on opening cannot deliver the missing rate.
+        source = self.root / "rates.json"
+        os.environ["LAUNCHER_RATE_URLS"] = source.as_uri()
+        os.environ["LAUNCHER_ECB_URL"] = (self.root / "absent.xml").as_uri()
+        helper = self.start()
+        helper.open()
+        helper.wait(event="status", **OFFLINE)
+        for key, text in (("enter", "10 CHF to GBP"), ("tab", "10 CHF to USD")):
+            self.store_rates({"EUR", "CHF"})
+            source.unlink(missing_ok=True)
+            helper.open()
+            helper.wait(helper.events.index(helper.wait(event="rows", session=helper.session)), **OFFLINE)
+            self.assertEqual(helper.query("conversions", text)[0]["kind"], "refresh")
+            rate_source(source, engine.CURRENCIES)
+            since = len(helper.events)
+            self.assertEqual(helper.activate(0, key), {"effect": "text", "text": text})
+            helper.wait(since, event="status", text="", tone="info")
+            self.assertEqual([event["event"] for event in helper.events[since:]],
+                             ["effect", "status", "changed", "status"])
+            self.assertEqual(helper.events[since + 1]["text"], "Refreshing currency rates…")
+            self.assertEqual(helper.events[since + 2]["modes"], RATE_MODES)
+            row = helper.query("conversions", text)[0]
+            # 10 / 0.95 * 0.80 and 10 / 0.95 * 1.10, the rates of the support data.
+            self.assertEqual((row["kind"], row["title"]),
+                             ("copy", {"enter": "GBP — British pound: 8.42 GBP", "tab": "USD — US dollar: 11.58 USD"}[key]))
+
+    def test_offline_fetch_keeps_the_labelled_cached_rows(self):
+        self.store_rates({"EUR", "CHF"})
+        helper = self.start()
+        helper.open()
+        helper.wait(event="status", **OFFLINE)
+        helper.query("conversions", "10 CHF to GBP")
+        since = len(helper.events)
+        self.assertEqual(helper.activate(0)["effect"], "text")
+        helper.wait(since, event="changed", modes=RATE_MODES)
+        helper.wait(since, event="status", **OFFLINE)
+        row = helper.query("conversions", "10 CHF to EUR")[0]
+        self.assertEqual((row["title"], row["detail"]),
+                         ("EUR — Euro: 10.53 EUR", "10 CHF → EUR | Currency API 2026-01-02 | offline cache"))
+
+    def test_failed_download_without_a_cache_is_an_error(self):
+        (self.cache / "exchange-rates.json").unlink()
+        helper = self.start()
+        helper.open()
+        helper.wait(event="status", text="Exchange rates unavailable; connect to the internet to refresh", tone="error")
+        helper.wait(event="changed", modes=RATE_MODES)
+
+    def test_opening_with_fresh_rates_reports_nothing(self):
+        helper = self.start()
+        helper.open()
+        helper.query("convert:currency", "1 CHF to EUR")
+        self.assertEqual({event["event"] for event in helper.events}, {"ready", "rows"})
+
+    def test_typing_opening_and_ending_do_not_wait_for_a_download(self):
+        def store(chf):
+            # Without most currencies, so that opening starts a download.
+            self.store_rates(rates={"EUR": "1", "CHF": chf})
+        store("0.95")
+        # Opening a FIFO that nobody writes to blocks like a server that does not answer.
+        source = self.root / "rates.fifo"
+        os.mkfifo(source)
+        del os.environ["LAUNCHER_OFFLINE"]
+        os.environ["LAUNCHER_RATE_URLS"] = source.as_uri()
+        helper = self.start()
+        helper.open()
+        begin = time.monotonic()
+        self.assertEqual(titles(helper.query("calculator", "6*10")), ["= 60"])
+        self.assertLess(time.monotonic() - begin, 1)
+        self.assertEqual(helper.query("conversions", "10 CHF to EUR")[0]["title"], "EUR — Euro: 10.53 EUR")
+        # Another process writes new rates; the next opening has them before any download ends.
+        store("0.5")
+        helper.open()
+        self.assertEqual(helper.query("conversions", "10 CHF to EUR")[0]["title"], "EUR — Euro: 20.00 EUR")
+        self.assertEqual({event["event"] for event in helper.events}, {"ready", "rows"})
+        helper.process.terminate()
+        status, seconds = helper.finish()
+        self.assertEqual(status, 0)
+        self.assertLess(seconds, 2)
+
+    def test_nothing_is_written_into_the_status_of_a_closed_session(self):
+        self.store_rates(fetched_at=0)
+        self.hold("index")
+        (self.cache / "files.index").unlink()
+        helper = self.start()
+        # Closed in the same write, before any job can end; the index build proves a late end.
+        helper.write(b'{"op": "open", "session": 1}\n{"op": "close", "session": 1}\n')
+        self.wait_held("fd", "index")
+        helper.wait(event="changed", modes=RATE_MODES)
+        self.release("index")
+        helper.wait(event="changed", modes=["files"])
+        helper.fence()
+        self.assertEqual([event for event in helper.events if event["event"] == "status"], [])
+
+
+class IndexTests(QuietTestCase):
+    def test_typing_is_not_delayed_by_an_index_build(self):
+        (self.cache / "files.index").unlink()
+        self.hold("index")
+        helper = self.start()
+        helper.open()
+        self.wait_held("fd", "index")
+        begin = time.monotonic()
+        self.assertEqual(titles(helper.query("calculator", "6*10")), ["= 60"])
+        self.assertLess(time.monotonic() - begin, 1)
+        self.assertEqual(titles(helper.query("files", "report"))[-1], "Building file suggestions…")
+        # A second opening must not start a second build.
+        helper.open()
+        self.assertEqual(titles(helper.query("files", "report")), ["Building file suggestions…"])
+        self.release("index")
+        helper.wait(event="changed", modes=["files"])
+        self.assertEqual(titles(helper.query("files", "reporttxt")), ["File: report.txt"])
+        self.assertEqual(len(self.held("fd", "index")), 1)
+
+    def test_index_built_by_another_process_is_announced(self):
+        (self.cache / "files.index").unlink()
+        self.hold("index")
+        other = subprocess.Popen([sys.executable, "-B", "-c", "from backend import engine; engine.refresh_file_index()"],
+                                 cwd=PROJECT)
+        self.addCleanup(other.wait, 5)
+        self.wait_held("fd", "index")
+        helper = self.start()
+        helper.open()
+        self.assertEqual(titles(helper.query("files", "report")), ["Building file suggestions…"])
+        self.release("index")
+        helper.wait(event="changed", modes=["files"])
+        self.assertEqual(titles(helper.query("files", "reporttxt")), ["File: report.txt"])
+        self.assertEqual(len(self.held("fd", "index")), 1)
+
+    def test_failed_build_is_reported(self):
+        write_text(self.config / "quickshell-launcher/search-roots", "/does/not/exist\n")
+        helper = self.start()
+        helper.open()
+        helper.wait(event="status", text="Invalid search root: /does/not/exist", tone="error")
+
+
+class RepositoryTests(QuietTestCase):
+    def test_one_scan_per_session_updates_the_cached_rows(self):
+        root = self.scan_root()
+        (root / "found/.git").mkdir(parents=True)
+        self.store_repositories("/opt/cached")
+        self.hold("scan")
+        helper = self.start()
+        helper.open()
+        self.assertEqual(titles(helper.query("repos")), ["/opt/cached", "Scanning repositories…"])
+        self.wait_held("fd", "scan")
+        self.release("scan")
+        helper.wait(event="changed", modes=["repos"])
+        self.assertEqual([row.get("detail") for row in helper.query("repos")], [str(root / "found")])
+        helper.query("main")
+        self.assertEqual([row["kind"] for row in helper.query("repos")], ["repo"])
+        self.assertEqual(len(self.held("fd", "scan")), 1)
+
+        helper.open()
+        since = len(helper.events)
+        helper.query("repos")
+        helper.wait(since, event="changed", modes=["repos"])
+        self.assertEqual(len(self.held("fd", "scan")), 2)
+
+    def test_closing_ends_the_scan_and_the_next_session_gets_its_own(self):
+        self.scan_root()
+        self.hold("scan")
+        helper = self.start()
+        helper.open()
+        helper.query("repos")
+        first = self.wait_held("fd", "scan")
+        helper.close()
+        helper.open()
+        self.assertEqual(titles(helper.query("repos")), ["Scanning repositories…"])
+        second = self.wait_held("fd", "scan", count=2)
+        self.assertFalse(is_running(first))
+        self.assertTrue(is_running(second))
+        self.release("scan")
+        helper.wait(event="changed", modes=["repos"])
+        self.assertEqual(titles(helper.query("repos")), ["No matching repositories"])
+        self.assertEqual(len([event for event in helper.events if event["event"] == "changed"]), 1)
+
+    def test_scan_error_is_gone_in_the_next_session(self):
+        self.store_repositories("/opt/cached")
+        directory = self.fake_programs("fd", script="#!/bin/sh\nexit 1\n")
+        helper = self.start()
+        helper.open()
+        helper.query("repos")
+        helper.wait(event="changed", modes=["repos"])
+        self.assertEqual(helper.query("repos")[-1], {
+            "kind": "message", "title": "Repository scan unavailable",
+            "detail": "Repository scan failed; cached repositories remain available"})
+        (directory / "fd").write_text("#!/bin/sh\nexec sleep 20\n")
+        helper.open()
+        self.assertEqual(titles(helper.query("repos")), ["/opt/cached", "Scanning repositories…"])
+
+
+class ShutdownTests(QuietTestCase):
+    def test_end_of_input_and_signals_end_the_helper_and_its_children(self):
+        self.scan_root()
+        self.hold("index", "scan", "slow")
+        desktop_entry(self.system, "probe", title="Zebra Probe")
+        endings = {"end of input": lambda helper: helper.process.stdin.close(),
+                   "SIGTERM": lambda helper: helper.process.terminate(),
+                   "SIGINT": lambda helper: helper.process.send_signal(signal.SIGINT)}
+        for count, (name, end) in enumerate(endings.items(), start=1):
+            with self.subTest(name):
+                (self.cache / "files.index").unlink(missing_ok=True)
+                helper = self.start()
+                helper.open()
+                helper.query("repos")
+                helper.send_query("main", "slow")
+                self.wait_held("fd", "index", count)
+                self.wait_held("fd", "scan", count)
+                self.wait_held("fzf", "slow", count)
+                end(helper)
+                status, seconds = helper.finish()
+                self.assertEqual(status, 0)
+                self.assertLess(seconds, 2)
+                self.assertEqual(self.own_processes(), [])
+
+    def test_children_that_ignore_sigterm_are_killed_in_time(self):
+        (self.cache / "files.index").unlink()
+        self.fake_programs("fd", script=STUBBORN_PROGRAM)
+        helper = self.start()
+        helper.open()
+        wait_until((self.capture / "pid").exists)
+        helper.process.terminate()
+        status, seconds = helper.finish()
+        self.assertEqual(status, 0)
+        self.assertLess(seconds, 2)
+        self.assertEqual(self.own_processes(), [])
+
+    def test_idle_helper_ends_at_the_end_of_input(self):
+        helper = self.start()
+        helper.process.stdin.close()
+        self.assertEqual(helper.finish()[0], 0)
+
+    @staticmethod
+    def pipe_is_full(descriptor):
+        waiting = int.from_bytes(fcntl.ioctl(descriptor, termios.FIONREAD, bytes(4)), sys.byteorder)
+        # Less than one page may stay free while a longer write waits.
+        return waiting > fcntl.fcntl(descriptor, fcntl.F_GETPIPE_SZ) - 4096
+
+    def test_full_event_pipe_does_not_delay_the_exit(self):
+        for number in range(300):
+            desktop_entry(self.system, f"entry-{number}", title=f"Entry {number} " + "x" * 300)
+        with self.stderr.open("ab") as errors:
+            process = subprocess.Popen([sys.executable, "-B", "-m", "backend.helper"], cwd=PROJECT,
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        self.addCleanup(process.stdin.close)
+        self.addCleanup(process.stdout.close)
+        self.assertIn(b"ready", process.stdout.readline())
+        process.stdin.write(b"".join(b'{"op": "open", "session": %d}\n' % number for number in range(1, 9)))
+        process.stdin.flush()
+        # Nobody reads, so the thread that handles requests ends up waiting in a write.
+        wait_until(lambda: self.pipe_is_full(process.stdout.fileno()), message="the event pipe did not fill")
+        process.terminate()
+        begin = time.monotonic()
+        self.assertEqual(process.wait(5), 0)
+        self.assertLess(time.monotonic() - begin, 2)
+
+
+class IsolationTests(QuietTestCase):
+    """The live adapter, with nothing but fakes on PATH."""
+
+    def noisy_pid(self):
+        return int(wait_until(lambda: (self.capture / "noisy").exists() and (self.capture / "noisy").read_text()))
+
+    def check_nothing_holds_the_pipe(self, helper, pid):
+        helper.query("web", "still valid")
+        helper.process.kill()
+        with helper.changed:
+            self.assertTrue(helper.changed.wait_for(lambda: helper.ended, 1), "the event pipe is still open")
+        self.assertTrue(is_running(pid))
+        self.assertEqual(helper.problems, [])
+        self.assertNotIn("not a protocol line", self.stderr.read_text())
+
+    def test_started_application_has_no_access_to_the_pipe(self):
+        self.use_live_actions()
+        program = write_executable(self.root / "noisy-program", NOISY_PROGRAM)
+        desktop_entry(self.system, "noisy", title="Noisy", extra=f"Exec={program}\n")
+        helper = self.start()
+        self.assertEqual(helper.activate(index_of(helper.open(), title="Noisy")), CLOSE)
+        pid = self.noisy_pid()
+        self.assertEqual([os.readlink(f"/proc/{pid}/fd/{fd}") for fd in (0, 1, 2)], ["/dev/null"] * 3)
+        self.check_nothing_holds_the_pipe(helper, pid)
+
+    def test_clipboard_owner_has_no_access_to_the_pipe(self):
+        self.use_live_actions()
+        write_executable(self.root / "fake bin/wl-copy", SERVING_COPY)
+        clipboard_database(self.home / ".clipboard.sqlite", ["exact\ntext "])
+        helper = self.start()
+        helper.open()
+        helper.query("clipboard")
+        self.assertEqual(helper.activate(0), CLOSE)
+        pid = self.noisy_pid()
+        self.assertEqual((self.capture / "copied").read_bytes(), b"exact\ntext ")
+        self.check_nothing_holds_the_pipe(helper, pid)
+
+    def test_started_programs_outlive_a_normal_exit(self):
+        self.use_live_actions()
+        program = write_executable(self.root / "noisy-program", NOISY_PROGRAM)
+        desktop_entry(self.system, "noisy", title="Noisy", extra=f"Exec={program}\n")
+        helper = self.start()
+        helper.activate(index_of(helper.open(), title="Noisy"))
+        pid = self.noisy_pid()
+        helper.process.stdin.close()
+        self.assertEqual(helper.finish()[0], 0)
+        self.assertTrue(is_running(pid))
+
+
+class PrivacyTests(QuietTestCase):
+    def test_clipboard_text_reaches_only_the_event_stream(self):
+        canary = "canary-7f3a"
+        trace = self.root / "trace.jsonl"
+        os.environ["LAUNCHER_TRACE"] = str(trace)
+        clipboard_database(self.home / ".clipboard.sqlite", [f"password {canary}", "other"])
+        helper = self.start()
+        helper.open()
+        self.assertEqual(titles(helper.query("clipboard", canary)), [f"password {canary}"])
+        self.assertEqual(helper.activate(0), CLOSE)
+        helper.close()
+        self.assertEqual(helper.activate(0), NONE)
+        self.assertEqual(len(self.intents()), 1)
+        helper.process.stdin.close()
+        self.assertEqual(helper.finish()[0], 0)
+        searched = [path for path in self.root.rglob("*") if path.is_file() and path.name != ".clipboard.sqlite"]
+        self.assertLessEqual({trace, self.stderr, self.intents_file, self.state / "import.json",
+                              self.cache / "exchange-rates.json"}, set(searched))
+        self.assertEqual([path for path in searched if canary.encode() in path.read_bytes()], [])
+
+
+class TraceTests(QuietTestCase):
+    def test_one_line_per_message_without_any_text(self):
+        trace = self.root / "trace.jsonl"
+        trace.write_text('{"side": "qml"}\n')
+        os.environ["LAUNCHER_TRACE"] = str(trace)
+        begin = time.monotonic_ns()
+        helper = self.start()
+        count = len(helper.open())
+        helper.query("web", "secret words")
+        helper.activate(0)
+        helper.send("secret-operation")
+        helper.wait(event="error")
+        helper.close()
+        helper.process.stdin.close()
+        helper.finish()
+        first, *lines = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertEqual(first, {"side": "qml"})
+        stamps = [line.pop("ts") for line in lines]
+        self.assertTrue(all(begin < stamp < time.monotonic_ns() for stamp in stamps))
+        self.assertEqual({line.pop("side") for line in lines}, {"helper"})
+        self.assertEqual([line for line in lines if "op" in line], [
+            {"op": "open", "session": 1},
+            {"op": "query", "session": 1, "gen": 1, "mode": "web"},
+            {"op": "activate", "session": 1, "gen": 1},
+            {"op": "invalid"},
+            {"op": "close", "session": 1},
+        ])
+        self.assertEqual([line for line in lines if "event" in line], [
+            {"event": "ready"},
+            {"event": "rows", "session": 1, "gen": 0, "rows": count},
+            {"event": "rows", "session": 1, "gen": 1, "rows": 1},
+            {"event": "effect", "session": 1, "gen": 1},
+            {"event": "error"},
+        ])
