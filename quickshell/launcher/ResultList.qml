@@ -15,12 +15,16 @@ ListView {
     function selectable(index) { return !!rows[index] && rows[index].kind !== "message" }
 
     // Replaces all rows, selects the first one that can be selected and goes to the top.
-    function fill(next) {
+    // With `stay`, the selection and the position stay where they are if that index can still be selected.
+    function fill(next, stay) {
+        const top = contentY - originY
         cancelFlick()
         rows = next
-        selected = next.findIndex(each => each.kind !== "message")
+        const stays = !!stay && selectable(selected)
+        if (!stays) selected = next.findIndex(each => each.kind !== "message")
         forceLayout()
         positionViewAtBeginning()
+        if (stays) contentY = originY + Math.max(0, Math.min(top, next.length * theme.row - height))
     }
 
     function step(down) {

@@ -38,6 +38,8 @@ SCENES = {
     "quick-session": ("quick-session", "mouseMove(stage.findChild('back'))", SIZE, 1),
     "error-status": ("error-status", "", SIZE, 1),
     "helper-stopped": ("helper-stopped", "", SIZE, 1),
+    "helper-unavailable": ("helper-stopped", "for (let i = 0; i < 2; i++) { stage.app.helperStarted(); stage.app.helperStopped() }", SIZE, 1),
+    "currency-typo": ("currency-typo", "", SIZE, 1),
     "long-text": ("long-text", "", SIZE, 1),
     "long-text-tooltip": ("long-text", "mouseMove(stage.row(0)); wait(700)", SIZE, 1),
     "tooltip-at-the-bottom": ("long-text", "mouseMove(stage.row(2)); wait(700)", SMALL, 1),

@@ -12,6 +12,7 @@ Item {
     readonly property var results: findChild("results")
     property var sent: []
     property int closings: 0
+    property var restarts: [] // the delays App asked for
     width: 600
     height: 500
 
@@ -20,6 +21,7 @@ Item {
         anchors.fill: parent
         onSend: message => stage.sent = stage.sent.concat([JSON.parse(JSON.stringify(message))])
         onCloseRequested: stage.closings += 1
+        onRestartRequested: delay => stage.restarts = stage.restarts.concat([delay])
     }
     // Reads files without QML_XHR_ALLOW_FILE_READ, which XMLHttpRequest would need.
     TextEdit { id: reader; visible: false; textFormat: TextEdit.PlainText }
@@ -61,7 +63,10 @@ Item {
         case "text": findChild("search").text = step.text; break
         case "key": test.keyClick(Qt["Key_" + step.key]); break
         case "back": test.waitForRendering(app); test.mouseClick(findChild("back")); break
-        case "click": click(step.row); break
+        case "click":
+            test.tryCompare(app, "clicksIgnored", false)
+            click(step.row)
+            break
         default: test.fail("Unknown step in " + place)
         }
     }

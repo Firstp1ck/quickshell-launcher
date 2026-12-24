@@ -4,32 +4,38 @@ import QtQuick.Layouts
 // The whole launcher without its window and helper process. docs/protocol.md defines the messages.
 //
 // What shell.qml has to do:
-//   - Give App the size of the window (its implicit size is 600 × 500) and make the window itself transparent;
-//     App draws the rounded panel.
+//   - Size the window with clamp(app.theme.window, screen) of size.js, let App fill it, and make the window itself
+//     transparent; App draws the rounded panel.
 //   - Set `iconSource`: a function from an icon name or absolute path to a URL string ("" shows a glyph).
 //   - Write every object of `send(message)` to the helper as one JSON line, and pass every parsed line of the
 //     helper to receive(message). `ready` needs no special treatment; App ignores it.
 //   - Call show() right before the window appears and hide() once it is hidden. Both only change state and send
 //     messages; App never shows or hides a window. show() while shown starts a new session.
 //   - On closeRequested(), hide the window and call hide().
-//   - Call helperStopped() when the helper exits and helperStarted() when a new one accepts messages.
+//   - Call helperStopped() each time the helper exits or cannot be started, and helperStarted() when a new one
+//     accepts messages. Do both also while the window is hidden.
+//   - On restartRequested(delay), start a new helper after `delay` milliseconds. This is the only reason to start one
+//     after the first. App stops asking after three exits in a row and asks again, without a delay, in show().
 //   - When the window can be shown before the first helper accepts messages, create App with
 //     `helperRunning: false`. It then holds its messages until helperStarted().
 //   - Give the window the keyboard. The search field is the focused item from show() on; nothing else takes focus.
-// Useful to read: `shown`, `session`, `generation`, `mode`, `text`, `rows`, `selected`, `waiting`.
+// Useful to read: `shown`, `session`, `generation`, `mode`, `text`, `rows`, `selected`, `waiting`, `helperUnavailable`.
 Rectangle {
     id: app
     readonly property Theme theme: Theme {}
 
     property var iconSource: () => ""
     property bool helperRunning: true
+    property int exits: 0 // of the helper in a row, without rows in between
+    readonly property bool helperUnavailable: !helperRunning && exits >= 3
+    readonly property int restartDelay: 3000 // ms
 
     property bool shown: false
     property int session: 0
     property int generation: 0 // of the newest query; 0 is the answer to `open`
     property bool waiting: false // for the rows of the newest generation
     property bool slow: false // the wait is long enough to mention
-    property bool crashed: false
+    property bool repeating: false // the wait is only for the same query on changed data
     property bool opened: false // the helper got `open` for this session
     property var activation: null // {gen, mode, text} of an activation without its effect
 
@@ -40,10 +46,10 @@ Rectangle {
     property var stack: [] // the earlier {mode, text, placeholder, back}
     property var notice: null // {text, tone} in place of the hint, until the mode changes
 
-    property string rowsMode: "main" // the mode the visible rows came from
     property var mainRows: [] // the last ones of the main menu without a text
     readonly property alias rows: list.rows
     readonly property alias selected: list.selected
+    readonly property alias clicksIgnored: clickGuard.running // shortly after the mode changed
 
     readonly property string mainPlaceholder: "Search applications…"
     readonly property string hint: mode === "main" ? "Enter launches/opens submenu · Tab completes · Esc closes"
@@ -52,6 +58,7 @@ Rectangle {
 
     signal send(var message)
     signal closeRequested()
+    signal restartRequested(int delay)
 
     function debounce(mode) { return mode === "main" ? 0 : 100 }
 
@@ -62,12 +69,15 @@ Rectangle {
         opened = false
         activation = null
         pause.stop()
-        stack = []
-        enter({mode: "main", text: "", placeholder: mainPlaceholder, back: ""})
-        fill(mainRows, "main")
+        reset()
+        list.fill(mainRows)
         startWaiting()
         open()
         field.forceActiveFocus()
+        if (helperUnavailable) {
+            exits = 0
+            restartRequested(0)
+        }
     }
 
     function hide() {
@@ -76,33 +86,42 @@ Rectangle {
         activation = null
         pause.stop()
         settle()
-        if (rowsMode === "clipboard") fill([], "main")
+        // Nothing that was typed or found stays in memory, except for `mainRows`.
+        reset()
+        list.fill([])
         if (opened && helperRunning) send({op: "close", session: session})
     }
 
     function helperStopped() {
         helperRunning = false
-        crashed = true
+        exits += 1
         activation = null // its effect will never come
+        if (!helperUnavailable) restartRequested(restartDelay)
     }
 
     function helperStarted() {
         if (helperRunning) return
         helperRunning = true
         const asked = opened || generation > 0
-        crashed = false
         if (!shown) return
         open()
         // Without an earlier question the answer to `open` is all there is to wait for.
         if (asked) query(true)
     }
 
+    function reset() {
+        stack = []
+        clickGuard.stop()
+        enter({mode: "main", text: "", placeholder: mainPlaceholder, back: ""})
+    }
+
     function receive(message) {
         switch (message.event) {
         case "rows":
+            exits = 0
             if (!shown || message.session !== session || message.gen !== generation) return
+            list.fill(message.rows, repeating)
             settle()
-            fill(message.rows, mode)
             if (mode === "main" && !text) mainRows = message.rows
             break
         case "effect":
@@ -113,7 +132,7 @@ Rectangle {
             break
         case "changed":
             if (shown && message.modes.some(each => each === "*" || each === mode || each.endsWith(":") && mode.startsWith(each)))
-                query(true)
+                repeat()
             break
         case "error":
             notice = {text: message.message, tone: "error"}
@@ -130,6 +149,7 @@ Rectangle {
         else if (effect.effect === "mode" && current) {
             stack = stack.concat({mode: mode, text: text, placeholder: placeholder, back: backLabel})
             enter(effect)
+            clickGuard.restart()
             query()
         } else if (effect.effect === "text" && current) {
             replaceText(effect.text)
@@ -142,6 +162,7 @@ Rectangle {
         const earlier = stack[stack.length - 1]
         stack = stack.slice(0, -1)
         enter(earlier)
+        clickGuard.restart()
         query()
     }
 
@@ -163,6 +184,15 @@ Rectangle {
         if (next === text) return
         text = next
         query()
+    }
+
+    // Asks the same again because the data changed. The user did not ask, so nothing on screen shows it.
+    function repeat() {
+        const quiet = !waiting || repeating
+        query(true)
+        if (!quiet) return
+        repeating = true
+        patienceTimer.stop()
     }
 
     // A new generation makes the visible rows inactive at once, also while the pause for more keys lasts.
@@ -192,20 +222,22 @@ Rectangle {
         send({op: "activate", session: session, gen: generation, row: index, key: key})
     }
 
+    // The second click of a double-click must not hit a row of the menu that the first one opened.
+    function click(index) {
+        if (!clickGuard.running) activate(index, "enter")
+    }
+
     function startWaiting() {
         waiting = true
+        repeating = false
         patienceTimer.start() // keeps running when an earlier wait goes on
     }
 
     function settle() {
         waiting = false
+        repeating = false
         slow = false
         patienceTimer.stop()
-    }
-
-    function fill(next, from) {
-        rowsMode = from
-        list.fill(next)
     }
 
     implicitWidth: theme.window.width
@@ -216,6 +248,7 @@ Rectangle {
 
     Timer { id: pause; onTriggered: app.sendQuery() }
     Timer { id: patienceTimer; interval: app.patience; onTriggered: app.slow = true }
+    Timer { id: clickGuard; interval: 400 }
 
     ColumnLayout {
         anchors { fill: parent; margins: app.theme.inset; bottomMargin: app.theme.gap }
@@ -248,7 +281,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             iconSource: app.iconSource
-            onClicked: index => app.activate(index, "enter")
+            onClicked: index => app.click(index)
         }
         ColumnLayout {
             Layout.fillWidth: true
@@ -261,9 +294,11 @@ Rectangle {
             StatusLine {
                 objectName: "strip"
                 Layout.fillWidth: true
-                readonly property bool updating: app.slow && !app.crashed
-                text: app.crashed ? "Search stopped. Restarting…" : updating ? "Updating suggestions…" : lasting
-                tone: app.crashed ? "warning" : updating ? "info" : app.notice?.tone ?? "info"
+                readonly property bool stopped: !app.helperRunning && app.exits > 0
+                readonly property bool updating: app.slow && !stopped
+                text: app.helperUnavailable ? "Search is unavailable. Reopen the launcher to retry."
+                    : stopped ? "Search stopped. Restarting…" : updating ? "Updating suggestions…" : lasting
+                tone: app.helperUnavailable ? "error" : stopped ? "warning" : updating ? "info" : app.notice?.tone ?? "info"
                 lasting: app.notice?.text ?? app.hint
             }
         }

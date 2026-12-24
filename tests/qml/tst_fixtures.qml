@@ -15,7 +15,7 @@ TestCase {
     function test_sequence_data() {
         return ["main", "main-typing", "main-tab", "launch", "files", "files-building", "files-ready", "calculator",
                 "calculator-invalid", "conversions", "currency-offline", "back", "clipboard", "repos-scanning",
-                "quick-actions", "quick-session", "error-status", "none", "unknown-request", "helper-stopped",
+                "quick-actions", "quick-session", "currency-typo", "currency-typo-corrected", "fetch-rate", "helper-restarted-hidden", "error-status", "none", "unknown-request", "helper-stopped",
                 "helper-restarted", "long-text"].map(name => ({tag: name}))
     }
     function test_sequence(data) {
