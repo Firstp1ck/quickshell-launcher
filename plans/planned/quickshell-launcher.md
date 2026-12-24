@@ -231,6 +231,8 @@ Verdict: acceptable after fixes, confidence 98/100. Sol rechecked the earlier fi
 | S6 | A test of the application list reads a pipe without a time limit. | Accepted. |
 | S7 | An activation waiting in the queue keeps the clipboard preview after the window closed. | Accepted: the queue holds the entry's number, not its preview. |
 
+Fixes merged at `f93e8ea` (worker commits `37c9fc0`..`e7a4a30`; scope checked, diff read and all 266 unit tests re-run by the orchestrator). S3 uses the signature of `files-roots.json`, which a build writes last. Activations get 1.5 s of the 1.7 s exit limit; the rest is kept for ending a copy. Round 2 by GPT Sol runs on this diff.
+
 ### Interface and lifecycle (waves 2 and 3), round 1: GPT Sol, high, on `feat/launcher` at `b85437d`
 
 Verdict: acceptable after fixes, confidence 96/100. Sol ran the 122 offscreen checks, the 13 wrapper tests and lint, and rendered and looked at all 30 views; it ran no live test because the host was busy. Nine findings, all accepted; the fixes wait until wave 4 is merged, because both touch `App.qml` and the fixtures.
