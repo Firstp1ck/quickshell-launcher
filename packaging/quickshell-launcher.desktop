@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Quickshell Launcher
+Comment=Start applications, find files and calculate from one search box
+Exec=quickshell-launcher toggle
+Icon=quickshell-launcher
+Terminal=false
+Categories=Utility;

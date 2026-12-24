@@ -1,0 +1,48 @@
+#!/bin/sh
+# Starts the launcher of the AppImage, or of the copy that --install unpacked.
+set -eu
+
+# Another AppImage, such as the one a terminal runs in, may have left its own APPDIR.
+APPDIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+program=$APPDIR/usr/share/quickshell-launcher
+
+# backend/hostenv.py undoes all of this for the programs of the computer: it removes every variable listed in
+# QUICKSHELL_LAUNCHER_CHANGED and brings back the values kept here. A list that is already there means that the
+# launcher itself called, and then the kept values are the right ones.
+if [ -z "${QUICKSHELL_LAUNCHER_CHANGED:-}" ]; then
+    ours="PATH PYTHONHOME PYTHONPATH PYTHONNOUSERSITE GI_TYPELIB_PATH GIO_MODULE_DIR GIO_LAUNCH_DESKTOP FONTCONFIG_FILE"
+    ours="$ours SSL_CERT_FILE QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH QS_ICON_THEME"
+    for name in $ours; do
+        eval "[ -z \"\${$name+set}\" ] || export QUICKSHELL_LAUNCHER_HOST_$name=\"\$$name\""
+    done
+    # The runtime of the AppImage sets the last five for this process alone, so they have no value to bring back.
+    export QUICKSHELL_LAUNCHER_CHANGED="$ours QUICKSHELL_LAUNCHER_SERVED APPDIR APPIMAGE ARGV0 OWD FUSERMOUNT_PROG"
+fi
+
+export APPDIR
+export PATH="$APPDIR/usr/bin:$PATH"
+export PYTHONHOME="$APPDIR/usr" PYTHONNOUSERSITE=1
+export GI_TYPELIB_PATH="$APPDIR/usr/lib/girepository-1.0"
+# Empty on purpose: the modules of the computer are built for another GLib.
+export GIO_MODULE_DIR="$APPDIR/usr/lib/gio-modules"
+# Gio starts every application through this helper.
+export GIO_LAUNCH_DESKTOP="$APPDIR/usr/bin/gio-launch-desktop"
+export FONTCONFIG_FILE="$APPDIR/usr/etc/fonts/fonts.conf"
+# usr/bin/qt.conf names the plugins and modules. Paths of the computer would add those of another Qt.
+unset PYTHONPATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
+# The bundled Python knows only where Ubuntu keeps the certificates.
+for file in /etc/ssl/certs/ca-certificates.crt /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
+    /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem /etc/ssl/cert.pem; do
+    if [ -z "${SSL_CERT_FILE:-}" ] && [ -f "$file" ]; then export SSL_CERT_FILE="$file"; fi
+done
+# Without a runtime directory nothing can be started, and the command says so.
+unset QUICKSHELL_LAUNCHER_SERVED
+if [ -d "${XDG_RUNTIME_DIR:-}" ]; then
+    QUICKSHELL_LAUNCHER_SERVED=$(CDPATH='' cd -- "$XDG_RUNTIME_DIR" && pwd -P)/quickshell-launcher-app
+    export QUICKSHELL_LAUNCHER_SERVED
+fi
+
+case ${1:-} in
+    --install | --uninstall | --version) exec "$APPDIR/usr/bin/python3" "$program/install.py" "$@" ;;
+esac
+exec "$program/bin/quickshell-launcher" "$@"

@@ -2,3 +2,7 @@ handoffs/
 plans/archive/
 __pycache__/
 *.py[cod]
+/dist/
+/work/
+/cache/
+/build/

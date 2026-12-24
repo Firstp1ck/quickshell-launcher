@@ -1,0 +1,250 @@
+"""The parts of the AppImage that need no build: AppRun, serve.sh and install.py, in a bundle with a fake qs."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from backend.version import __version__
+from tests.support import PROJECT, desktop_entry, wait_until, write_executable, write_text
+from tests.test_wrapper import FAKE_QS
+
+# The bundled Python gets PYTHONHOME, which the Python of this computer must not follow.
+PYTHON = f'#!/bin/sh\nexec "{sys.executable}" -B -E "$@"\n'
+RECORD = '#!/bin/sh\nenv -0 > "$RECORD/$$.new"\nmv "$RECORD/$$.new" "$RECORD/${0##*/}"\n'
+START_BOTH = """
+import os, sys
+sys.path.insert(0, os.environ["PROGRAM"])
+from backend.actions import LiveActions
+from backend.apps import Gio, launch_application
+LiveActions().web_search("anything")
+assert launch_application(Gio.DesktopAppInfo.new_from_filename(os.environ["DESKTOP_FILE"]), None)
+"""
+
+
+class BundleTestCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="packaging test ")  # A space, as in some home directories.
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.home, self.fake, self.runtime = self.root / "home", self.root / "fake", self.root / "runtime"
+        for path in (self.home, self.fake, self.runtime):
+            path.mkdir()
+        self.command = self.home / ".local/bin/quickshell-launcher"
+        self.data = self.home / ".local/share/quickshell-launcher"
+        self.served = self.runtime / "quickshell-launcher-app"
+        self.environment = {"PATH": f"{self.root / 'bin'}:/usr/bin:/bin", "HOME": str(self.home), "LC_ALL": "C.UTF-8",
+                            "XDG_RUNTIME_DIR": str(self.runtime), "FAKE_QS": str(self.fake)}
+        self.bundle = self.build("mounted")
+
+    def build(self, name):
+        """Lay out a bundle as build-appimage.sh does, with fakes for the programs."""
+        bundle = self.root / name
+        program = bundle / "usr/share/quickshell-launcher"
+        ignore = shutil.ignore_patterns("__pycache__")
+        for folder in ("bin", "backend", "quickshell/launcher"):
+            shutil.copytree(PROJECT / folder, program / folder, ignore=ignore)
+        for file in ("serve.sh", "install.py"):
+            shutil.copy(PROJECT / "packaging" / file, program)
+        shutil.copy(PROJECT / "packaging/AppRun", bundle)
+        # The fake qs records the arguments; -E for the same reason as above.
+        write_executable(bundle / "usr/bin/qs", FAKE_QS.replace(" -B\n", " -BE\n", 1))
+        write_executable(bundle / "usr/bin/python3", PYTHON)
+        write_executable(bundle / "usr/bin/gio-launch-desktop", '#!/bin/sh\nexec "$@"\n')
+        return bundle
+
+    def run_bundle(self, *arguments, program=None, **variables):
+        done = subprocess.run([program or self.bundle / "AppRun", *arguments], env={**self.environment, **variables},
+                              cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
+        return done.returncode, done.stdout, done.stderr
+
+    def succeed(self, *arguments, **options):
+        status, output, errors = self.run_bundle(*arguments, **options)
+        self.assertEqual(status, 0, errors)
+        self.assertEqual(errors, "")
+        return output
+
+    def configurations(self):
+        """Return the configuration path of every call of qs so far."""
+        calls = [json.loads(line)["arguments"] for line in (self.fake / "calls").read_text().splitlines()]
+        return {arguments[arguments.index("-p") + 1] for arguments in calls}
+
+
+class EnvironmentTest(BundleTestCase):
+    maxDiff = None
+
+    def setUp(self):
+        super().setUp()
+        self.record = self.root / "record"
+        self.record.mkdir()
+        for name in ("xdg-open", "application"):
+            write_executable(self.root / "bin" / name, RECORD)
+        entry = desktop_entry(self.root / "system", "application", extra="Exec=application\n")
+        self.program = self.bundle / "usr/share/quickshell-launcher"
+        # AppRun ends in this command, so what it starts has the environment of the launcher.
+        write_executable(self.program / "bin/quickshell-launcher", '#!/bin/sh\nexec python3 -c "$CODE"\n')
+        self.environment.update(RECORD=str(self.record), DESKTOP_FILE=str(entry), PROGRAM=str(self.program), CODE=START_BOTH)
+
+    def started(self, name):
+        path = self.record / name
+        wait_until(path.exists, message=f"{name} was not started")
+        environment = dict(line.split("=", 1) for line in path.read_text().split("\0") if line)
+        # The shell of the fake, Gio and the search for Flatpak applications add these.
+        return {key: value for key, value in environment.items()
+                if key not in {"PWD", "SHLVL", "_", "OLDPWD", "XDG_DATA_DIRS"} and not key.startswith("GIO_LAUNCHED_DESKTOP_FILE")}
+
+    def check_started_programs(self):
+        self.succeed()
+        for name in ("xdg-open", "application"):
+            with self.subTest(name):
+                self.assertEqual(self.started(name), self.environment)
+
+    def test_started_programs_get_the_environment_of_the_desktop(self):
+        self.check_started_programs()
+
+    def test_values_of_the_desktop_come_back(self):
+        self.environment.update(PYTHONPATH="/desktop python", QT_PLUGIN_PATH="/a:/b c", QS_ICON_THEME="Papirus",
+                                FONTCONFIG_FILE="", GIO_MODULE_DIR="$(false) `false` \"quoted\"", SSL_CERT_FILE="/own.crt")
+        self.check_started_programs()
+
+    def test_a_call_by_the_launcher_itself_keeps_the_values_of_the_desktop(self):
+        again = f'exec "{self.bundle}/AppRun"'
+        write_executable(self.program / "bin/quickshell-launcher",
+                         f'#!/bin/sh\n[ -n "${{AGAIN:-}}" ] || {{ AGAIN=1; export AGAIN; {again}; }}\n'
+                         'unset AGAIN\nexec python3 -c "$CODE"\n')
+        self.environment["QML_IMPORT_PATH"] = "/desktop/qml"
+        self.check_started_programs()
+
+    def test_every_change_of_apprun_is_undone(self):
+        """A variable that AppRun or serve.sh sets has to be in the list that hostenv.py works through."""
+        text = "".join((PROJECT / "packaging" / name).read_text() for name in ("AppRun", "serve.sh"))
+        listed = set(" ".join(re.findall(r'ours="(?:\$ours )?([A-Z0-9_ ]+)"', text)).split())
+        listed |= set(re.search(r'CHANGED="\$ours ([A-Z0-9_ ]+)"', text)[1].split())
+        changed = set()
+        for line in re.findall(r"\b(?:export|unset) ([^;\n]*)", text):
+            changed |= set(re.findall(r"(?:^|\s)([A-Z][A-Z0-9_]+)(?==|\s|$)", re.sub(r'"[^"]*"', "", line)))
+        self.assertGreater(len(changed), 8)
+        self.assertEqual(changed - listed, {"QUICKSHELL_LAUNCHER_CHANGED"} & changed)
+
+
+class InstanceTest(BundleTestCase):
+    def test_calls_of_different_mounts_reach_one_instance(self):
+        other = self.build("another mount")
+        self.succeed("toggle")
+        self.assertEqual((self.fake / "instance").read_text(), "open")
+        self.succeed("toggle", program=other / "AppRun")
+        self.assertEqual((self.fake / "instance").read_text(), "closed")
+        self.assertEqual(self.configurations(), {str(self.served / "quickshell/launcher/shell.qml")})
+        self.assertTrue((self.served / "backend/helper.py").is_file())
+
+    def test_a_start_replaces_the_files_of_an_older_version(self):
+        self.succeed("start")
+        self.succeed("stop")
+        write_text(self.served / "backend/left_over.py", "")
+        self.succeed("start")
+        self.assertFalse((self.served / "backend/left_over.py").exists())
+
+    def test_stop_and_status_before_the_first_start(self):
+        self.assertEqual(self.run_bundle("status"), (1, "stopped\n", ""))
+        self.succeed("stop")
+        self.assertFalse(self.served.exists())
+
+    def test_an_unpacked_call_starts_nothing_that_would_lose_its_files(self):
+        unpacked = self.build("appimage_extracted_0123456789abcdef")
+        status, output, errors = self.run_bundle("toggle", program=unpacked / "AppRun")
+        self.assertEqual((status, output), (1, ""))
+        self.assertIn("--appimage-extract-and-run --install", errors)
+        self.assertFalse(self.served.exists())
+        # An instance of the installed command can be reached that way all the same.
+        self.succeed("start")
+        self.succeed("toggle", program=unpacked / "AppRun")
+
+    def test_the_icon_theme_of_the_desktop_is_found(self):
+        write_executable(self.bundle / "usr/bin/qs", '#!/bin/sh\necho "${QS_ICON_THEME-unset}" >> "$FAKE_QS/themes"\nexit 1\n')
+        config = self.home / ".config"
+        cases = (({}, None, "unset"), ({}, ("gtk-3.0/settings.ini", "gtk-icon-theme-name=Papirus Dark"), "Papirus Dark"),
+                 ({"QT_QPA_PLATFORMTHEME": "qt6ct"}, ("qt6ct/qt6ct.conf", "icon_theme=breeze"), "breeze"),
+                 ({"QS_ICON_THEME": "own"}, None, "own"), ({"QT_QPA_PLATFORMTHEME": "kde"}, None, "unset"))
+        for variables, file, expected in cases:
+            with self.subTest(expected, **variables):
+                if file:
+                    write_text(config / file[0], f"[Settings]\n{file[1]}\n")
+                self.run_bundle("start", **variables)
+                self.assertEqual((self.fake / "themes").read_text().splitlines()[-1], expected)
+
+
+class InstallTest(BundleTestCase):
+    def test_install_use_and_uninstall(self):
+        self.assertIn(__version__, self.succeed("--install"))
+        shutil.rmtree(self.bundle)  # From here on only the unpacked copy can answer.
+        self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
+        self.succeed("toggle", program=self.command)
+        self.assertEqual((self.fake / "instance").read_text(), "open")
+        write_text(self.home / ".local/state/quickshell-launcher/history", "kept")
+        self.succeed("--uninstall", program=self.command)
+        self.assertFalse((self.fake / "instance").exists())
+        self.assertFalse(self.command.exists() or self.data.exists())
+        self.assertTrue((self.home / ".local/state/quickshell-launcher/history").exists())
+        self.assertEqual(self.run_bundle("--uninstall", program=self.build("again") / "AppRun")[0], 1)
+
+    def test_an_update_replaces_the_files_and_restarts_a_running_launcher(self):
+        self.succeed("--install")
+        write_text(self.data / "app/left-over", "")
+        self.assertNotIn("started again", self.succeed("--install"))
+        self.assertFalse((self.data / "app/left-over").exists())
+        self.succeed("start", program=self.command)
+        self.assertIn("started again", self.succeed("--install"))
+        self.assertEqual((self.fake / "instance").read_text(), "closed")
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+
+    def test_what_an_interrupted_update_left_is_removed(self):
+        write_text(self.data / ".app-old/.quickshell-launcher", "")
+        write_text(self.data / ".app-old/new/file", "")
+        write_text(self.data / ".app-foreign/file", "")
+        self.succeed("--install")
+        self.assertEqual({path.name for path in self.data.iterdir()}, {"app", ".app-foreign"})
+
+    def test_files_of_others_are_not_touched(self):
+        for path in (self.command, self.data / "app/file"):
+            with self.subTest(path.name):
+                write_text(path, "of somebody else")
+                for option in ("--install", "--uninstall"):
+                    status, _, errors = self.run_bundle(option)
+                    self.assertEqual(status, 1)
+                    self.assertIn("belongs to something else", errors)
+                self.assertEqual(path.read_text(), "of somebody else")
+                path.unlink()
+
+    def test_a_launcher_that_does_not_stop_prevents_the_update(self):
+        self.succeed("--install")
+        self.succeed("start", program=self.command)
+        write_text(self.data / "app/old", "")
+        write_text(self.fake / "odd", "1 qs says no")
+        status, _, errors = self.run_bundle("--install")
+        self.assertEqual(status, 1)
+        self.assertIn("Nothing was changed", errors)
+        self.assertTrue((self.data / "app/old").exists())
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+
+
+class ReleaseFilesTest(unittest.TestCase):
+    def test_the_documentation_names_the_current_version(self):
+        name = f"Quickshell_Launcher-{__version__}-x86_64.AppImage"
+        for file in ("README.md", f"releases/v{__version__}.md"):
+            with self.subTest(file):
+                text = (PROJECT / file).read_text()
+                self.assertTrue(name in text, f"{file} does not name {name}")
+                self.assertEqual(set(re.findall(r"Quickshell_Launcher-[\d.]+-x86_64\.AppImage", text)), {name})
+
+    def test_the_workflow_starts_by_hand_and_uses_fixed_actions(self):
+        text = (PROJECT / ".github/workflows/appimage.yml").read_text()
+        self.assertEqual(re.findall(r"^  (\w+):$", text[:text.index("\npermissions:")], re.MULTILINE), ["workflow_dispatch"])
+        uses = re.findall(r"uses: (\S+)", text)
+        self.assertTrue(uses)
+        for action in uses:
+            self.assertRegex(action, r"@[0-9a-f]{40}$")
