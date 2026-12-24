@@ -73,6 +73,24 @@ A failing action (a path or repository that no longer exists, an expired clipboa
 
 The window was hidden. The helper cancels the session's queries and its repository scan, and drops data it held only for the session, including clipboard previews.
 
+### `trace`
+
+```json
+{"op": "trace", "point": "painted", "session": 12, "gen": 3}
+```
+
+A timing point of the interface. QML sends it only when `LAUNCHER_TRACE` is set in its environment; otherwise it sends none. The helper answers nothing and changes nothing: it appends one line to the trace file, stamped with its own clock on receipt, so the points of both sides share one clock. The stamp therefore includes the way through the pipe.
+
+| `point` | Sent when |
+| --- | --- |
+| `shown` | The window was asked to appear (`show()`), before the `open` request of that session. `gen` is 0. |
+| `visible` | The first frame after `shown` was handed to the compositor. `gen` is the newest generation at that moment. |
+| `rows` | The rows of `gen` were put into the list. |
+| `painted` | The first frame after the `rows` point of `gen` was handed to the compositor. |
+| `hidden` | The window was hidden, before the `close` request. `gen` is the newest generation. |
+
+A point while no helper runs is lost. Any other `point` is refused like an unknown `op`.
+
 ## Events (helper to QML)
 
 ### `ready`
@@ -172,7 +190,7 @@ Environment variables read by the helper and the command-line tool. They exist f
 | Variable | Effect |
 | --- | --- |
 | `LAUNCHER_ACTIONS=record:<file>` | Every action (start a program, copy, open, web search, quick action, notification) is appended to `<file>` as one JSON line describing the intent and is **not** executed. Each line carries `ts`, monotonic nanoseconds, comparable with the trace. Clipboard copies record length and SHA-256, never the text. |
-| `LAUNCHER_TRACE=<file>` | Timestamps (monotonic nanoseconds) of received requests and sent events are appended to `<file>` as JSON lines. QML appends its own events to the same file. A trace line holds only `ts`, the side, the `op` or `event` name, `session`, `gen`, `mode` and a row count: never query text, titles or details. Only fields this document defines for the message are copied, and a mode the launcher does not know is written as `other`. |
+| `LAUNCHER_TRACE=<file>` | Timestamps (monotonic nanoseconds) of received requests and sent events are appended to `<file>` as JSON lines. The points of the interface arrive as `trace` requests and are written as `{"ts": …, "side": "qml", "point": …, "session": …, "gen": …}`. A trace line holds only `ts`, the side, the `op`, `event` or `point` name, `session`, `gen`, `mode` and a row count: never query text, titles or details. Only fields this document defines for the message are copied, and a mode the launcher does not know is written as `other`. |
 | `LAUNCHER_OFFLINE=1` | Rate downloads fail immediately as if the network were unreachable. Wins over the two variables below. |
 | `LAUNCHER_RATE_URLS=<url> [<url>…]` | Replaces the JSON rate sources, in order. `file:` URLs are allowed. |
 | `LAUNCHER_ECB_URL=<url>` | Replaces the fallback source. |
