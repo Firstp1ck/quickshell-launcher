@@ -401,7 +401,7 @@ Dropped:
 - Neon's lazy imports (`ea0c164`: helper start 78.8 → 66.9 ms, helper memory −3 MiB): the helper starts once per login, the cold opening of the window did not get faster beyond the spread, and the change hides the imports of two modules behind a module-level `__getattr__`.
 - The other part of `38b488c`, taken out again in `2a26ac0`: the result list kept its row items and refilled them. It brought 1 to 3 ms per answer (rows on screen for web, the currency list and repositories, and the warm opening), and it let a press on one row activate the row that replaced it and an open tooltip pass to the next row (final review, findings 1 and 7).
 
-Same output, checked by the orchestrator: 788 queries over all modes and three states of the rate cache (complete, without CHF and USD, none), with repeated clipboard queries, give the same rows on `5396ea3` and on the candidate, field by field (14,183 rows, no difference; repeated after the repairs of the final review). The comparison uses fixed data: it does not cover writes between two queries, cancellation, the pointer or effects, which tests cover instead. Neon changed no existing test and no fixture. Scope check of its branch: no path outside the brief, nothing uncommitted.
+Same output, checked by the orchestrator: 788 queries over all modes and three states of the rate cache (complete, without CHF and USD, none), with repeated clipboard queries, give the same rows on `5396ea3` and on the candidate, field by field (14,183 rows, no difference; repeated after the repairs of the final review; script and both dumps in `/mnt/SSD_NVME_4TB/Development/quickshell-launcher-bench/rows-comparison/`). The comparison uses fixed data: it does not cover writes between two queries, cancellation, the pointer or effects, which tests cover instead. Neon changed no existing test and no fixture. Scope check of its branch: no path outside the brief, nothing uncommitted.
 
 Gates on `dce73f6`, run by the orchestrator: 341 Python tests, 180 interface tests, lint, two runs of the 28 live tests, all passed; no process left behind.
 
@@ -441,7 +441,7 @@ For the user to decide, raised by Neon and not changed: (1) in every submenu the
 
 ### Final review of the candidate: a fresh GPT Sol reviewer, high, on `1da5340`
 
-Scope: the performance diff `5396ea3..7cd2be4`, the repairs that had no code review yet (`bb7709f..5396ea3` and three backend commits), the benchmark evidence, and the ledger. Verdict: not acceptable, confidence 98/100, seven findings, each with a reproduction under `/mnt/SSD_NVME_4TB/Development/Build/tmp/launcher-final-review/` while the review ran. The orchestrator read the code for each before deciding.
+Scope: the performance diff `5396ea3..7cd2be4`, the repairs that had no code review yet (`bb7709f..5396ea3` and three backend commits), the benchmark evidence, and the ledger. Verdict: not acceptable, confidence 98/100, seven findings, each with a reproduction, kept under `/mnt/SSD_NVME_4TB/Development/quickshell-launcher-review/final-review/`. The orchestrator read the code for each before deciding.
 
 | # | Finding | Decision |
 | --- | --- | --- |
