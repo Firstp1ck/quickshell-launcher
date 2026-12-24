@@ -227,7 +227,29 @@ Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reprodu
 | R6 | Two assertions accept wrong results (`sin(pi/2)` as `1`; clipboard search beyond the preview). | Accepted: exact string; row kind and id. |
 | R7 | A lock file that is a FIFO stalls the import before its two-second limit starts. | Accepted: non-blocking open, regular files only. |
 
-Weaknesses the reviewer found in the old engine itself, unchanged by this work and left as they are: the payload for `fzf` is written before the search deadline starts; an unreadable history file is treated as empty and then replaced; the index and its roots file are replaced in two steps.
+Weaknesses the reviewer found in the old engine itself: the payload for `fzf` is written before the search deadline starts (fixed after all, see N10); an unreadable history file is treated as empty and then replaced, and the index and its roots file are replaced in two steps (both left as they are; N7 narrows the second).
+
+### Backend core (wave 1a), edge-case search: Gemini Neon, high, on `912b57c`
+
+Advisory. Eleven findings, six weaknesses of the old engine and six performance opportunities. Each finding was checked against the code; ten went to the same fix worker, together with the review findings.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| N1 | Removing leftover temporary files can raise and abort the whole import. | Accepted: a failed removal is skipped. |
+| N2 | A command-line test passes whatever the command prints. | Accepted: the test compares the printed rows. |
+| N3 | A damaged `import.json` stops the import for good, or repeats it on every start. | Accepted: a damaged marker counts as "not imported yet" and is replaced. |
+| N4 | Empty or relative parts of `XDG_DATA_DIRS` are searched for desktop entries. | Accepted: dropped, as the specification says. |
+| N5 | An entry that starts over D-Bus only and has no `Exec` line cannot be started. | Accepted: such entries start through `Gio` directly. Live start over D-Bus stays unverified (no session bus in tests). |
+| N6 | The import fails where hard links are not allowed. | Accepted: falls back to a copy. |
+| N7 | An unusable destination for the roots file leaves an index without its roots; the index is copied before the roots. | Accepted: roots first, and the index is not kept without them. |
+| N8 | A closed output pipe ends the command-line tool with a traceback. | Accepted: it ends quietly. |
+| N9 | An index with an unreadable or future modification time is never refreshed. | Accepted: both count as stale. |
+| N10 | Writing the payload to `fzf` ignores cancellation and the deadline, and an early exit of `fzf` raises. | Accepted: the write honours both and survives the exit. |
+| – | No test covers a helper whose standard input is a pipe that stays open. | Accepted as a test. |
+| – | A short write in the recording adapter loses part of an intent. | Rejected: the adapter is test-only, writes one short line per intent to a regular file, and a failed write already fails the test that reads it. |
+| – | A rate value of `true` is accepted as a number. | Rejected: the source is the ECB feed or the user's own cache; no path produces a boolean, and the effect is a wrong number on a file the user edited by hand. |
+
+The finding on the rate cache time repeats R3. Left as they are, because the current launcher behaves the same and no requirement covers them: a history entry with a future time is never evicted; a tab in a name hides the entry from `fzf`; `convert:` with an unknown code raises inside the engine (the helper shows "Search unavailable"; the interface never sends such a mode); `Terminal=true` with an empty `Exec`. The performance opportunities (clipboard cache, unit conversion without a process, early stop for recent paths, repeated freshness checks, application listing only on change, `fzf` start cost) wait for the measured phase.
 
 Open points from wave 1b, not changed: message rows for input errors carry no warning tone (the engine has none; the fixtures showed one); a file whose name is not valid UTF-8 can be found by typing but not opened, as in the current launcher, because `fzf` replaces the invalid bytes.
 
