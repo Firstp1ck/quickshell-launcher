@@ -87,71 +87,71 @@ Manual checks left for the user after opting in: dimming and focus over a fullsc
 
 ## Requirements and acceptance ledger
 
-State: `open`, `built`, `verified`, `limited`. Evidence is filled in during the run.
+State: `open`, `built`, `verified`, `limited` (a named part has no automated or live proof). Evidence names the tests that hold the row: engine = `tests/test_engine.py`, helper = `tests/test_helper.py`, migrate = `tests/test_migrate.py`, actions = `tests/test_actions.py`, apps = `tests/test_apps.py`, QML = `tests/qml`, live = `tests/nested/test_live.py`, wrapper = `tests/test_wrapper.py`, cli = `tests/test_cli.py`. They passed on the merged tree at `41eb8e0` (289 unit tests, 171 offscreen interface tests, three live runs) and run again in the final `./dev.sh check`.
 
 ### Parity
 
 | # | Requirement | Wave | Evidence | State |
 | --- | --- | --- | --- | --- |
-| 1 | Toggle opens; a second toggle closes; rapid toggles never leave two windows or two instances. | 3 | | open |
-| 2 | 600 × 500, centred on the monitor named by the binding, dimmed around by the layer rule. | 3 | | open |
-| 3 | Typing works immediately after opening, without a click. | 3 | | open |
-| 4 | Applications that `should_show()`, sorted by case-folded name, with icon and description. | 1 | | open |
-| 5 | Flatpak applications appear, also when the instance started without their data directories. | 1, 3 | | open |
-| 6 | Typing in the main menu hides the seven menus and fuzzy-filters applications by name in `fzf` order. A query of only spaces shows all applications without menus. | 1 | | open |
-| 7 | Terminal applications start in `$TERMINAL` or Kitty, keeping arguments, `Path`, `%k`, escaped `%` and ignoring `DBusActivatable`; the eight cases of `test_wofi_terminal.py` pass against the new code. | 1 | | open |
-| 8 | Seven menus above the applications when the text is empty. | 1 | | open |
-| 9 | Menus and categories sort by most recent use across restarts. Opening a category also counts for its parent. Going back does not count. | 1 | | open |
-| 10 | Up and Down wrap around and skip message rows. | 2 | | open |
-| 11 | The list stays still until the selection passes the middle, then follows it; wrapping reveals the row. | 2 | | open |
-| 12 | Tab opens menus, sources and fetch rows; otherwise it fills the row's completion; rows without completion do nothing. | 1, 2 | | open |
-| 13 | Escape or Back restores the earlier mode and its text. Escape in the main menu closes. | 2 | | open |
-| 14 | Enter and click never activate a result of an earlier input. | 1, 2 | | open |
-| 15 | File search: at most 20 fuzzy matches, hidden paths included, caches, dependencies, trash and Git metadata excluded, roots from `search-roots`. | 1 | | open |
-| 16 | Empty file query: up to 100 existing recent paths, launcher history merged with desktop recents, newest first, no duplicates. | 1 | | open |
-| 17 | Folders open in Dolphin, files with `xdg-open`; the use is recorded. | 1 | | open |
-| 18 | A path that has disappeared shows an error and the launcher stays open. | 1, 2 | | open |
-| 19 | Missing index or changed roots: "Building file suggestions…" and the list updates by itself when the index is ready. | 1, 3 | | open |
-| 20 | Web search opens DuckDuckGo with the URL-encoded query; empty text shows a hint. | 1 | | open |
-| 21 | `6*10`, `2^10`, `sqrt(81)`, `sin(pi/2)` give 60, 1024, 9 and 1 (shown as `1.00000000000`, as today); a leading `=` is ignored; Enter copies the value only. | 1 | | open |
-| 22 | Incomplete or invalid expressions show a message and copy nothing. | 1 | | open |
-| 23 | Nine conversion categories and 154 currencies. | 1 | | open |
-| 24 | Conversion search matches names, codes and aliases (`franc`, `pounds`, `kg`). | 1 | | open |
-| 25 | Selecting a source fills `1 CHF to `, or keeps a typed amount. | 1 | | open |
-| 26 | `10 CHF` and `10 kg` list every target, without a cap. | 1 | | open |
-| 27 | Copied conversion results include their unit or currency. | 1 | | open |
-| 28 | Currency rows show source, date and cache status, with two decimals. | 1 | | open |
-| 29 | A missing rate offers a fetch row; Enter or Tab fetches in the background and the result updates in place. Typing never uses the network. | 1 | | open |
-| 30 | Offline, cached rates still convert and are labelled as offline cache. | 1 | | open |
-| 31 | `10 CHR to EUR` suggests `CHF`. | 1 | | open |
-| 32 | Clipboard: newest first, duplicates merged, non-UTF-8 entries skipped, one-line preview of at most 180 characters. | 1 | | open |
-| 33 | Copying a clipboard entry gives the stored text byte for byte, including line breaks. | 1 | | open |
-| 34 | The clipboard database is opened read-only; the helper never writes it. | 1 | | open |
-| 35 | Repositories: cached rows at once, one scan per opening in the background, rows update when it ends. | 1 | | open |
-| 36 | `REPOS_WOFI_MAX_DEPTH`, the exclusions and worktrees are honoured; labels are the path after `/github/` or relative to home. | 1 | | open |
-| 37 | A repository opens with `kitty --working-directory <path> -e nvim .` and is recorded in recent paths. | 1 | | open |
-| 38 | Quick actions: four categories, fourteen actions; the parent menu searches all of them. | 1 | | open |
-| 39 | Each action issues exactly the command of the current launcher. | 1 | | open |
-| 40 | A quick action's command starts at least 0.2 s after the helper told QML to close, and the window is hidden by then. Recorded intents carry a monotonic time so the live test can compare it with the hide. | 1, 3 | | open |
-| 41 | Power actions go through `power_action.sh` unchanged, keeping its three-second delay. | 1 | | open |
-| 42 | On opening, the index refreshes when older than five minutes or built for other roots, and rates when older than one hour or incomplete. `refresh-data` refreshes both in parallel. | 1 | | open |
-| 43 | Typing stays responsive while index, rate and repository jobs run; superseded results never replace current ones. | 1, 3 | | open |
+| 1 | Toggle opens; a second toggle closes; rapid toggles never leave two windows or two instances. | 3 | live: `test_toggle_starts_one_instance_and_hides_it_again`, `test_two_cold_toggles_start_one_instance`, `test_ten_toggles_at_once_end_closed_and_leave_one_instance`; wrapper: `test_concurrent_cold_toggles_start_once`. | verified |
+| 2 | 600 × 500, centred on the monitor named by the binding, dimmed around by the layer rule. | 3 | live: `test_size_place_and_dimming` (pixel values around the window), `test_the_named_monitor_shows_it_and_open_moves_it_with_its_text`; snippet: `test_only_the_launcher_is_dimmed`. On the real desktop the dimming is a manual check. | verified |
+| 3 | Typing works immediately after opening, without a click. | 3 | live: `test_typing_starts_an_application_and_the_next_opening_is_fresh` types right after the toggle; the session has no pointer at all. | verified |
+| 4 | Applications that `should_show()`, sorted by case-folded name, with icon and description. | 1 | apps: `test_visible_entries_with_name_description_and_icon`; engine: `test_seven_menus_come_before_the_sorted_applications`; QML: `test_icons`; live: `test_flatpak_application_and_icons`. | verified |
+| 5 | Flatpak applications appear, also when the instance started without their data directories. | 1, 3 | apps: `test_flatpak_exports_are_searched_without_being_configured`, `test_flatpak_directories_are_added_once_and_before_the_defaults`; wrapper: `test_flatpak_directories`; live: `test_flatpak_application_and_icons`. | verified |
+| 6 | Typing in the main menu hides the seven menus and fuzzy-filters applications by name in `fzf` order. A query of only spaces shows all applications without menus. | 1 | engine: `test_typing_filters_applications_by_name_in_fzf_order`, `test_only_spaces_show_all_applications_without_menus`. | verified |
+| 7 | Terminal applications start in `$TERMINAL` or Kitty, keeping arguments, `Path`, `%k`, escaped `%` and ignoring `DBusActivatable`; the eight cases of `test_wofi_terminal.py` pass against the new code. | 1 | apps: `TerminalLaunchTests`, ten cases; eight carry the names of `test_wofi_terminal.py`, two cover D-Bus activation. No real application was started: a manual check. | verified |
+| 8 | Seven menus above the applications when the text is empty. | 1 | engine: `test_seven_menus_come_before_the_sorted_applications`; helper: `test_open_answers_with_the_menus_and_then_the_applications`. | verified |
+| 9 | Menus and categories sort by most recent use across restarts. Opening a category also counts for its parent. Going back does not count. | 1 | engine: `test_last_used_menu_comes_first_also_for_a_new_engine`, `test_category_use_counts_for_its_parent`, `test_use_counts_only_when_another_menu_than_main_opens`. | verified |
+| 10 | Up and Down wrap around and skip message rows. | 2 | QML: `test_selection_skips_messages_and_wraps`, `test_first_selection_behind_a_message`, `test_only_messages`; live: `test_keyboard_through_the_menus`. | verified |
+| 11 | The list stays still until the selection passes the middle, then follows it; wrapping reveals the row. | 2 | QML: `tst_scroll.qml`, `test_list_follows_the_selection_from_the_middle`, `test_list_stays_until_the_middle_after_turning`, `test_wrapping_reveals_the_row`. | verified |
+| 12 | Tab opens menus, sources and fetch rows; otherwise it fills the row's completion; rows without completion do nothing. | 1, 2 | engine: `test_menus_and_sources_open_with_both_keys`, `test_completions_with_both_keys`, `test_message_rows_do_nothing`; helper: `test_completions_only_fill_the_field`; QML: `test_enter_and_tab_activate`, `test_text_effect`. | verified |
+| 13 | Escape or Back restores the earlier mode and its text. Escape in the main menu closes. | 2 | QML: `test_mode_effect_and_back`, `test_escape_goes_back_one_level_at_a_time`, `test_three_levels`; live: `test_keyboard_through_the_menus`, `test_a_held_escape_goes_back_only_once`. | verified |
+| 14 | Enter and click never activate a result of an earlier input. | 1, 2 | helper: `test_everything_but_a_shown_row_of_the_newest_generation_gives_none`, `test_rows_that_could_not_be_written_cannot_be_activated`; QML: `test_pending_query_blocks_activation`, `test_pause_blocks_activation`, `test_old_rows_are_ignored`, `test_effect_of_an_earlier_input`, `test_click_after_a_mode_change`. Clicks only offscreen: the nested session has no pointer. | limited |
+| 15 | File search: at most 20 fuzzy matches, hidden paths included, caches, dependencies, trash and Git metadata excluded, roots from `search-roots`. | 1 | engine: `test_index_covers_hidden_paths_and_leaves_out_the_excluded_ones`, `test_search_returns_at_most_twenty_matches`, `test_roots_come_from_the_own_file_then_wofi_then_home`. | verified |
+| 16 | Empty file query: up to 100 existing recent paths, launcher history merged with desktop recents, newest first, no duplicates. | 1 | engine: `test_recent_paths_merge_both_sources_newest_first`, `test_recent_paths_stop_at_one_hundred`. | verified |
+| 17 | Folders open in Dolphin, files with `xdg-open`; the use is recorded. | 1 | actions: `test_paths_web_and_repositories`; helper: `test_rows_with_an_action`; engine: `test_actions_reach_the_adapter`; live: `test_files`. Dolphin and `xdg-open` were replaced by stand-ins: a manual check. | verified |
+| 18 | A path that has disappeared shows an error and the launcher stays open. | 1, 2 | engine: `test_vanished_targets_give_an_error_and_record_nothing`; helper: `test_vanished_targets_keep_the_window_open_and_record_nothing`; QML: `test_close_error_and_none_effects`. | verified |
+| 19 | Missing index or changed roots: "Building file suggestions…" and the list updates by itself when the index is ready. | 1, 3 | engine: `test_missing_index_lists_recent_paths_before_the_building_message`, `test_index_for_other_roots_counts_as_building`; helper: `IndexTests` (seven cases); live: `test_missing_index_updates_by_itself_and_never_blocks_typing`. | verified |
+| 20 | Web search opens DuckDuckGo with the URL-encoded query; empty text shows a hint. | 1 | engine: `WebTests.test_query_and_hint`; actions: `test_paths_web_and_repositories`. | verified |
+| 21 | `6*10`, `2^10`, `sqrt(81)`, `sin(pi/2)` give 60, 1024, 9 and 1 (shown as `1.00000000000`, as today); a leading `=` is ignored; Enter copies the value only. | 1 | engine: `CalculatorTests.test_results`, `test_sine_is_one_with_the_precision_qalc_prints`; helper: `test_rows_with_an_action`. | verified |
+| 22 | Incomplete or invalid expressions show a message and copy nothing. | 1 | engine: `test_incomplete_invalid_and_rejected_input_only_gives_a_message`, `test_length_limit_is_256_characters`. | verified |
+| 23 | Nine conversion categories and 154 currencies. | 1 | engine: `ConversionTests.test_catalog_sizes`. | verified |
+| 24 | Conversion search matches names, codes and aliases (`franc`, `pounds`, `kg`). | 1 | engine: `test_search_by_name_code_and_alias`. | verified |
+| 25 | Selecting a source fills `1 CHF to `, or keeps a typed amount. | 1 | engine: `test_source_selection_keeps_a_typed_amount`, `test_amount_alone_is_carried_into_the_categories`. | verified |
+| 26 | `10 CHF` and `10 kg` list every target, without a cap. | 1 | engine: `test_amount_and_source_list_every_target`. | verified |
+| 27 | Copied conversion results include their unit or currency. | 1 | engine: `test_unit_values_carry_their_unit`, `test_currency_value_and_detail`. | verified |
+| 28 | Currency rows show source, date and cache status, with two decimals. | 1 | engine: `test_currency_value_and_detail`. | verified |
+| 29 | A missing rate offers a fetch row; Enter or Tab fetches in the background and the result updates in place. Typing never uses the network. | 1 | engine: `test_missing_rate_offers_a_fetch_row_and_typing_downloads_nothing`, `test_fetched_rates_update_the_same_engine`; helper: `test_fetch_row_downloads_and_the_repeated_query_converts`, `test_typing_opening_and_ending_do_not_wait_for_a_download`. Downloads read local files; no real rate service was asked. | verified |
+| 30 | Offline, cached rates still convert and are labelled as offline cache. | 1 | engine: `test_offline_keeps_converting_with_the_labelled_cache`; helper: `test_offline_fetch_keeps_the_labelled_cached_rows`. | verified |
+| 31 | `10 CHR to EUR` suggests `CHF`. | 1 | engine: `test_misspelled_currency_offers_corrections`. | verified |
+| 32 | Clipboard: newest first, duplicates merged, non-UTF-8 entries skipped, one-line preview of at most 180 characters. | 1 | engine: `test_newest_first_with_duplicates_merged_and_binary_data_skipped`, `test_preview_is_one_line_of_at_most_180_characters`. | verified |
+| 33 | Copying a clipboard entry gives the stored text byte for byte, including line breaks. | 1 | engine: `test_text_is_returned_byte_for_byte`; actions: `test_copy_sends_the_exact_bytes_on_standard_input`. | verified |
+| 34 | The clipboard database is opened read-only; the helper never writes it. | 1 | engine: `test_database_is_read_only_unchanged_and_never_stale`. | verified |
+| 35 | Repositories: cached rows at once, one scan per opening in the background, rows update when it ends. | 1 | engine: `test_cached_repositories_and_labels`, `test_messages_during_and_after_a_scan`; helper: `test_one_scan_per_session_updates_the_cached_rows`, `test_closing_ends_the_scan_and_the_next_session_gets_its_own`; live: `test_repositories`. | verified |
+| 36 | `REPOS_WOFI_MAX_DEPTH`, the exclusions and worktrees are honoured; labels are the path after `/github/` or relative to home. | 1 | engine: `test_scan_honours_depth_exclusions_and_worktrees`, `test_cached_repositories_and_labels`. | verified |
+| 37 | A repository opens with `kitty --working-directory <path> -e nvim .` and is recorded in recent paths. | 1 | actions: `test_paths_web_and_repositories`; helper: `test_repository`. | verified |
+| 38 | Quick actions: four categories, fourteen actions; the parent menu searches all of them. | 1 | engine: `QuickActionTests` (three cases). | verified |
+| 39 | Each action issues exactly the command of the current launcher. | 1 | actions: `test_all_fourteen_commands_through_the_recording_adapter`, `test_live_action_runs_detached_after_the_delay`. | verified |
+| 40 | A quick action's command starts at least 0.2 s after the helper told QML to close, and the window is hidden by then. Recorded intents carry a monotonic time so the live test can compare it with the hide. | 1, 3 | actions: `test_both_recorded_steps_are_at_least_the_delay_apart`; helper: `test_quick_action_closes_first_and_runs_later`, `test_quick_action_whose_close_cannot_be_written_does_not_run`; live: `test_quick_action_runs_after_the_window_is_gone`. | verified |
+| 41 | Power actions go through `power_action.sh` unchanged, keeping its three-second delay. | 1 | actions: `test_live_power_action_calls_the_script_with_the_action_name`, with a stand-in for the script; the script itself is not part of this repository and was not run. | verified |
+| 42 | On opening, the index refreshes when older than five minutes or built for other roots, and rates when older than one hour or incomplete. `refresh-data` refreshes both in parallel. | 1 | engine: `test_index_is_refreshed_after_five_minutes_or_for_other_roots`, `test_download_only_when_old_incomplete_or_forced`; cli: `RefreshDataTests` (six cases). | verified |
+| 43 | Typing stays responsive while index, rate and repository jobs run; superseded results never replace current ones. | 1, 3 | helper: `test_typing_is_not_delayed_by_an_index_build`, `test_typing_opening_and_ending_do_not_wait_for_a_download`, `test_superseded_query_is_never_answered_and_its_child_ends`; QML: `test_old_rows_are_ignored`; live: `test_missing_index_updates_by_itself_and_never_blocks_typing`. | verified |
 
 ### Beyond parity
 
 | # | Requirement | Wave | Evidence | State |
 | --- | --- | --- | --- | --- |
-| 44 | Theme tokens equal the calendar's: surface `#11111b`, accent `#96d8ff`, text `#cdd6f4`, muted `#a6adc8`, hover `#122646`, selection 12 % and lines 22 % of the accent, warning `#f9e2af`, error `#ff7b92`, JetBrainsMono Nerd Font, 10 px radius, 6 px unit, 16 px inset, 14 px body. | 2 | | open |
-| 45 | Rows: 32 px icon for applications, title, muted detail, plain text only, elided with the full text available; keyboard selection and mouse hover look different; hover alone does not move the selection. | 2 | | open |
-| 46 | Empty, loading, error and offline states are visible and never selectable; cached rows stay visible during a refresh. | 2 | | open |
-| 47 | The window fits screens smaller than 600 × 500 and renders correctly at scale 1, 1.25, 1.5 and 2. | 2 | | open |
-| 48 | One-time import from the Wofi launcher: histories, rates, repository cache and file index arrive validated; Wofi's files are unchanged; an interrupted import can be repeated; an existing destination is never overwritten. | 1 | | open |
-| 49 | Every state-changing action can be recorded instead of executed; automated tests and the nested session run only in that mode. | 1, 0 | | open |
-| 50 | A helper that dies is restarted and reported in the status line; programs it started keep running and hold none of its pipes. | 1, 3 | | open |
-| 51 | Clipboard previews are dropped when the launcher closes; no clipboard content is written to logs, traces or state. | 1 | | open |
+| 44 | Theme tokens equal the calendar's: surface `#11111b`, accent `#96d8ff`, text `#cdd6f4`, muted `#a6adc8`, hover `#122646`, selection 12 % and lines 22 % of the accent, warning `#f9e2af`, error `#ff7b92`, JetBrainsMono Nerd Font, 10 px radius, 6 px unit, 16 px inset, 14 px body. | 2 | QML: `tst_theme.qml` (`test_colors`, `test_measures`). | verified |
+| 45 | Rows: 32 px icon for applications, title, muted detail, plain text only, elided with the full text available; keyboard selection and mouse hover look different; hover alone does not move the selection. | 2 | QML: `test_plain_text_and_full_text_on_hover`, `test_hover_does_not_select`, `test_icons`, `test_tip_covers_neither_its_row_nor_the_status_line`; rendered views. Hover only offscreen: the nested session has no pointer. | limited |
+| 46 | Empty, loading, error and offline states are visible and never selectable; cached rows stay visible during a refresh. | 2 | QML: `test_only_messages`, `test_status`, `test_long_wait_is_mentioned`, `test_changed_is_quiet_and_inactive`, `test_changed`; rendered views. | verified |
+| 47 | The window fits screens smaller than 600 × 500 and renders correctly at scale 1, 1.25, 1.5 and 2. | 2 | QML: `tst_size.qml`, `test_small_window`; live: `test_a_small_monitor_gets_a_smaller_window`; `./dev.sh render` draws the views, some at 480 × 360 and the main menu at scale 1, 1.25, 1.5 and 2; Sol looked at all of them in its first interface review. | verified |
+| 48 | One-time import from the Wofi launcher: histories, rates, repository cache and file index arrive validated; Wofi's files are unchanged; an interrupted import can be repeated; an existing destination is never overwritten. | 1 | migrate: 34 cases; cli: `ImportCommandTests`; engine: `test_history_in_the_directory_of_the_wofi_launcher_is_never_changed`, `test_caches_in_the_directory_of_the_wofi_launcher_are_never_changed`. The import has not run on the real home. | verified |
+| 49 | Every state-changing action can be recorded instead of executed; automated tests and the nested session run only in that mode. | 1, 0 | actions: `RecordingTests` (three cases); helper: `test_malformed_action_adapter_ends_the_start`; cli: `test_malformed_adapter_stops_the_command`; the test support and the nested session set the recording adapter. | verified |
+| 50 | A helper that dies is restarted and reported in the status line; programs it started keep running and hold none of its pipes. | 1, 3 | QML: `test_helper_stops_and_starts`, `test_three_exits_in_a_row`, `test_helper_dies_during_an_activation`; live: `HelperLossTest` (four cases); helper: `IsolationTests` (five cases). | verified |
+| 51 | Clipboard previews are dropped when the launcher closes; no clipboard content is written to logs, traces or state. | 1 | helper: `PrivacyTests` (two cases), `test_one_line_per_message_without_any_text`; QML: `test_hide_empties_rows_and_text`; live: `test_clipboard_text_leaves_no_trace`. | verified |
 | 52 | The nested live session starts, drives and stops without touching the user's desktop and leaves no process behind. | 0 | `tests.nested.test_smoke` (2 tests) at `fe9003b`, re-run by the orchestrator; no `kwin_wayland --virtual` process and no session directory afterwards. The isolation check refuses to start when `/dev/input`, `/dev/uinput`, the system bus, X11 sockets or a foreign runtime directory are visible. | verified |
 | 53 | Trace points and a benchmark harness time cold start to first frame, warm toggle to first frame, and key to rendered rows per mode, repeatably, on generated data of real size. | 4 | | open |
-| 54 | The opt-in and the rollback are documented step by step, with a ready Hyprland snippet; no step was applied to `~/.dotfiles` by this work. | 4 | | open |
+| 54 | The opt-in and the rollback are documented step by step, with a ready Hyprland snippet; no step was applied to `~/.dotfiles` by this work. | 4 | `docs/integration.md`, `hypr/launcher.lua`; `tests/test_snippet.py` loads the snippet in Lua with a stand-in for `hl` (three cases). By design no step ran on the real desktop: opting in and going back are the user's manual check. | limited |
 | 55 | `./dev.sh check` runs lint, backend tests, QML tests and the nested smoke test from a fresh clone. | 3, 4 | | open |
 | 56 | `README.md` and `DEVELOPMENT.md` describe use, layout, tests and known limits; `docs/gui-workflows.md` holds the workflow catalog. | 4, review | | open |
 
