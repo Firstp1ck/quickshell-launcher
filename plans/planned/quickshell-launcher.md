@@ -251,7 +251,25 @@ Advisory. Eleven findings, six weaknesses of the old engine and six performance 
 
 The finding on the rate cache time repeats R3. Left as they are, because the current launcher behaves the same and no requirement covers them: a history entry with a future time is never evicted; a tab in a name hides the entry from `fzf`; `convert:` with an unknown code raises inside the engine (the helper shows "Search unavailable"; the interface never sends such a mode); `Terminal=true` with an empty `Exec`. The performance opportunities (clipboard cache, unit conversion without a process, early stop for recent paths, repeated freshness checks, application listing only on change, `fzf` start cost) wait for the measured phase.
 
-Fixes of R1–R7 and N1–N10 merged at `1f5f231` (fix commits `cb6bc74`, `9faa86f`; 215 backend and helper tests re-run by the orchestrator). The fix worker ran each new test against the unfixed code and saw it fail. Two questions of the worker, both answered "acceptable as is": with an unusable state directory the import stops with an error, and the helper then starts with fresh state; when only the cache directory is shared with the old launcher, the skip is recorded and not retried, because the launcher rebuilds those caches. Starting an application over D-Bus (N5) is proven only as a choice of path, without a session bus. Round 2 by GPT Astra on the fix diff is running.
+Fixes of R1–R7 and N1–N10 merged at `1f5f231` (fix commits `cb6bc74`, `9faa86f`; 215 backend and helper tests re-run by the orchestrator). The fix worker ran each new test against the unfixed code and saw it fail. Two questions of the worker, both answered "acceptable as is": with an unusable state directory the import stops with an error, and the helper then starts with fresh state; when only the cache directory is shared with the old launcher, the skip is recorded and not retried, because the launcher rebuilds those caches. Starting an application over D-Bus (N5) is proven only as a choice of path, without a session bus.
+
+### Backend core, round 2 (last): GPT Astra, high, on the fix diff `5384976..9faa86f`
+
+Verdict: acceptable after fixes, confidence 96/100. Eleven of the seventeen earlier findings resolved, six partly; the reviewer ran the 130 focused tests and reproduced every new point. Two of them were regressions of the fixes themselves.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| B1 | Where hard links are refused, the import's "check, then replace" can overwrite a history saved in between (reproduced with a real history write). | Accepted: atomic rename that never replaces (`renameat2`); without it the file fails and is retried at the next start. |
+| B2 | A lock file name that is a symlink lets the launcher create and hold a lock file in the old launcher's directory. | Accepted: own locks are opened without following links, regular files only. |
+| B3 | A refused non-blocking write to `fzf` aborts the search (fault injection; not seen naturally). | Accepted. |
+| B4 | A repository path with an embedded NUL passes validation and breaks the search. | Accepted. |
+| B5 | A marker file that is a FIFO stalls the start. | Accepted: read without waiting, regular files only. |
+| B6 | A roots file that links to the import's own temporary copy counts as "already in place" and is then lost. | Accepted: a link is never in place. |
+| B7 | The test for an undeletable leftover passes with the old code. | Accepted: it has a real leftover now. |
+| – | A relative record in the middle of the imported file index is not noticed. | Rejected: the old launcher writes that file itself, the import happens once, a full scan of 85 MB is not worth it, and the index is rebuilt within minutes. |
+| – | A marker with an empty or made-up result set counts as a finished import. | Rejected: only the launcher writes the marker, atomically and only without failures. |
+
+Fixes merged at `013cd92` (commits `bd73c4f`, `7e8e2a7`; each with a test that fails without it). This unit has had its two rounds; the orchestrator read the fix diff itself, and the final Sol review covers the whole tree again. Known and left: a repository cache edited by hand to hold a lone surrogate character would make the repository search show "Search unavailable"; a symlinked `import.lock` makes every start report the failed import and continue without it.
 
 ### Helper (wave 1b), round 1: GPT Astra, high, on `da3480e`
 
