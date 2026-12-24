@@ -8,6 +8,7 @@ The Quickshell frontend (`quickshell/launcher/shell.qml`) starts one long-lived 
 - The helper writes protocol messages only to the file descriptor it received as standard output. Diagnostics go to standard error.
 - Programs the helper starts never inherit the protocol descriptors. At start the helper moves the protocol stream to a close-on-exec descriptor and points descriptor 1 at `/dev/null`, so a library that starts a program without asking (GLib does, for desktop entries) cannot hand it the pipe. Started programs get `/dev/null` as standard input, output and error.
 - Unknown fields are ignored. An unknown `op` is answered with an `error` event and otherwise has no effect.
+- A request line longer than 1 MiB, newline included, is answered with one `error` event and otherwise has no effect. A last line without its newline, left when the input ends, is dropped.
 - Text shown to the user is plain text. Neither side interprets markup in it.
 
 ## Ownership
@@ -171,7 +172,7 @@ Environment variables read by the helper and the command-line tool. They exist f
 | Variable | Effect |
 | --- | --- |
 | `LAUNCHER_ACTIONS=record:<file>` | Every action (start a program, copy, open, web search, quick action, notification) is appended to `<file>` as one JSON line describing the intent and is **not** executed. Each line carries `ts`, monotonic nanoseconds, comparable with the trace. Clipboard copies record length and SHA-256, never the text. |
-| `LAUNCHER_TRACE=<file>` | Timestamps (monotonic nanoseconds) of received requests and sent events are appended to `<file>` as JSON lines. QML appends its own events to the same file. A trace line holds only `ts`, the side, the `op` or `event` name, `session`, `gen`, `mode` and a row count: never query text, titles or details. |
+| `LAUNCHER_TRACE=<file>` | Timestamps (monotonic nanoseconds) of received requests and sent events are appended to `<file>` as JSON lines. QML appends its own events to the same file. A trace line holds only `ts`, the side, the `op` or `event` name, `session`, `gen`, `mode` and a row count: never query text, titles or details. Only fields this document defines for the message are copied, and a mode the launcher does not know is written as `other`. |
 | `LAUNCHER_OFFLINE=1` | Rate downloads fail immediately as if the network were unreachable. Wins over the two variables below. |
 | `LAUNCHER_RATE_URLS=<url> [<url>…]` | Replaces the JSON rate sources, in order. `file:` URLs are allowed. |
 | `LAUNCHER_ECB_URL=<url>` | Replaces the fallback source. |
