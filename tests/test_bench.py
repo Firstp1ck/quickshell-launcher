@@ -1,11 +1,26 @@
+import json
+import os
 from pathlib import Path
 import random
+import shutil
+import subprocess
+import sys
 import tempfile
+import threading
+import time
+from unittest import mock
 
-from bench import helper_level, stats
-from bench.data import Data, Sizes, generated_paths
+from bench import helper_level, stats, window_level
+from bench.data import MENUS, Data, Sizes, generated_paths
+from bench.idle import wait_idle
 from bench.trace import TraceReader
-from tests.support import PROJECT, LauncherTestCase
+from tests.support import PROJECT, LauncherTestCase, write_executable
+
+# Longer than all the queries of an iteration that does not wait for the scan.
+SLOW_SCAN = f"""#!/bin/sh
+sleep 0.5
+exec {shutil.which("fd")} "$@"
+"""
 
 
 def measured(*values):
@@ -67,6 +82,53 @@ class DataTests(LauncherTestCase):
         self.assertEqual(reader.read(), [{"op": "open"}, {"op": "close"}])
 
 
+class IdleTests(LauncherTestCase):
+    def start(self, code):
+        process = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        for cleanup in (process.stdout.close, process.stdin.close, process.wait, process.kill):
+            self.addCleanup(cleanup)
+        self.assertEqual(process.stdout.readline(), b"ready\n")
+        return process
+
+    def test_waits_for_the_end_of_work_in_any_thread(self):
+        process = self.start("""
+import sys, threading, time
+def work():
+    end = time.monotonic() + 0.5
+    while time.monotonic() < end:
+        pass
+    print(time.monotonic_ns(), flush=True)
+threading.Thread(target=work).start()
+print("ready", flush=True)
+sys.stdin.read()
+""")
+        wait_idle(process.pid, timeout=5)
+        idle = time.monotonic_ns()
+        self.assertLess(int(process.stdout.readline()), idle)
+
+    def test_a_running_child_is_work_and_the_deadline_is_an_error(self):
+        process = self.start("""
+import subprocess, sys
+child = subprocess.Popen(["sleep", "30"])
+print("ready", flush=True)
+sys.stdin.readline()
+child.kill()
+child.wait()
+sys.stdin.read()
+""")
+        with self.assertRaisesRegex(TimeoutError, "did not end within 0.2 s"):
+            wait_idle(process.pid, timeout=0.2)
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+        wait_idle(process.pid, timeout=5)
+
+    def test_a_helper_that_ended_is_an_error(self):
+        process = self.start("print('ready', flush=True)")
+        process.wait(5)
+        with self.assertRaisesRegex(RuntimeError, "ended"):
+            wait_idle(process.pid, timeout=1)
+
+
 class HelperLevelTests(LauncherTestCase):
     def test_measures_every_query_on_small_data(self):
         repositories = tempfile.TemporaryDirectory(prefix=".bench-repositories-", dir=PROJECT)
@@ -74,6 +136,8 @@ class HelperLevelTests(LauncherTestCase):
         data = Data(self.root, Path(repositories.name), Sizes(paths=20_000, applications=60, clipboard=60,
                                                                repositories=40, recent=6))
         home = data.home(self.root / "bench")
+        write_executable(self.root / "slow/fd", SLOW_SCAN)
+        os.environ["PATH"] = f"{self.root / 'slow'}:{os.environ['PATH']}"
         values = helper_level.HelperLevel(home).measure(starts=1, cold=1, rounds=1, repeats=2)
         data.verify_index(home)
         counts = {name: len(numbers) for (name, _), numbers in values.items()}
@@ -83,3 +147,140 @@ class HelperLevelTests(LauncherTestCase):
             **{f"helper.warm.{mode}:{text}": 2 for mode, text in helper_level.QUERIES}})
         self.assertTrue(all(0 < number < 10_000 for numbers in values.values() for number in numbers))
         self.assertFalse((home.path / "intents.jsonl").read_text())
+        self.check_scans_ended(TraceReader(home.trace).read())
+
+    def check_scans_ended(self, lines):
+        """No opening may be closed, or its queries measured again, before the scan it started has ended."""
+        scans = 0
+        for number, line in enumerate(lines):
+            if line.get("op") == "query" and line["mode"] == "repos":
+                opening = lines[:number][::-1]
+                opening = opening[:next(i for i, each in enumerate(opening) if each.get("op") == "open")]
+                if any(each.get("op") == "query" and each["mode"] == "repos" for each in opening):
+                    continue
+                scans += 1
+                following = lines[number:]
+                closing = next(i for i, each in enumerate(following) if each.get("op") == "close")
+                self.assertIn("changed", [each.get("event") for each in following[:closing]])
+        self.assertEqual(scans, 1 + sum(mode == "repos" for mode, _ in helper_level.QUERIES))
+
+
+class FakeInterface:
+    """A session and a home in one: writes the trace the launcher would write for the keys it gets."""
+
+    environment = {}
+    KEY_TIME, REPEAT_TIME = 5, 100  # Milliseconds from a query to its rows on screen.
+
+    def __init__(self, trace, helper, *, pause, scan_time):
+        self.trace = trace
+        self.helper = helper  # A process that does nothing.
+        self.pause = pause  # Whether it waits for more keys before it asks.
+        self.scan_time = scan_time
+        self.lock = threading.Lock()
+        self.number = self.gen = 0
+        self.mode = "main"
+        self.scan = None
+        self.typed_during_scan = False
+
+    def write(self, ts=None, **fields):
+        with self.trace.open("a") as stream:
+            stream.write(json.dumps({"ts": ts or time.monotonic_ns(), **fields}) + "\n")
+
+    def ask(self, duration, painted=True):
+        place = {"session": self.number, "gen": self.gen}
+        begin = time.monotonic_ns()
+        self.write(begin, side="helper", op="query", mode=self.mode, **place)
+        if painted:
+            self.write(begin + duration * 1_000_000, side="qml", point="painted", **place)
+
+    def change(self, count=1):
+        for left in reversed(range(count)):
+            self.gen += 1
+            if not left or not self.pause:
+                self.ask(self.KEY_TIME, painted=not left)
+
+    def data_changed(self):
+        with self.lock:
+            self.scan = None
+            self.write(side="helper", event="changed")
+            self.gen += 1
+            self.ask(self.REPEAT_TIME)
+
+    def refresh(self):
+        pass
+
+    def processes(self):
+        return [f"{self.helper} python3 -u -B -m backend.helper"]
+
+    def run(self, command, **_options):
+        with self.lock:
+            if command[-1] == "toggle":
+                self.number, self.gen, self.mode = self.number + 1, 0, "main"
+                self.write(side="helper", op="open", session=self.number)
+                self.write(side="qml", point="painted", session=self.number, gen=0)
+            else:
+                self.write(side="helper", op="close", session=self.number)
+
+    def press(self, *keys):
+        with self.lock:
+            if keys[-1] == "Return":
+                self.mode = MENUS[len(keys) - 1] if self.mode == "main" else "convert:weight"
+                if self.mode == "repos":
+                    self.scan = threading.Timer(self.scan_time, self.data_changed)
+                    self.scan.start()
+            self.change()
+
+    def type_text(self, text):
+        with self.lock:
+            self.typed_during_scan |= self.scan is not None
+            self.change(len(text))
+
+
+class WindowLevelTests(LauncherTestCase):
+    def level(self, **options):
+        process = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        interface = FakeInterface(self.root / "trace.jsonl", process.pid, **options)
+        home = mock.Mock(trace=interface.trace, environment={}, refresh=interface.refresh)
+        return window_level.WindowLevel(interface, home), interface
+
+    def test_a_key_is_paired_with_its_own_query_with_and_without_a_pause(self):
+        keys = tuple(key for key in window_level.KEYS if key[0] in ("main", "convert:weight", "repos"))
+        for pause in (True, False):
+            with self.subTest(pause=pause), mock.patch.multiple(window_level, REST=0.05, KEYS=keys):
+                level, interface = self.level(pause=pause, scan_time=0.4)
+                level.measure_keys(rounds=2, repeats=3)
+                self.assertFalse(interface.typed_during_scan)
+                values = {name: numbers for (name, _), numbers in level.values.items()}
+                self.assertEqual(set(values), {f"window.{what}.{mode}" for what in ("query", "key") for mode, *_ in keys})
+                for mode, *_ in keys:
+                    self.assertEqual(values[f"window.query.{mode}"], [FakeInterface.KEY_TIME] * 6)
+                    self.assertGreaterEqual(min(values[f"window.key.{mode}"]), FakeInterface.KEY_TIME)
+
+    def test_a_scan_that_ends_before_the_first_rows_are_painted(self):
+        with mock.patch.object(window_level, "REST", 0.05):
+            level, interface = self.level(pause=False, scan_time=0)
+            interface.KEY_TIME = 0
+            ask = interface.ask
+            # The rows of the first question were replaced before a frame showed them.
+            interface.ask = lambda duration: ask(duration, painted=duration == interface.REPEAT_TIME)
+            interface.change = lambda count=1: (setattr(interface, "gen", interface.gen + count), interface.ask(0))
+            level.enter("repos")
+        self.assertEqual(level.generation, 2)
+
+    def test_data_that_changes_under_a_key_is_an_error(self):
+        with mock.patch.object(window_level, "REST", 0.05):
+            level, interface = self.level(pause=False, scan_time=0)
+            level.enter("web")
+
+            def act():
+                interface.data_changed()
+                interface.type_text("r")
+            with self.assertRaisesRegex(RuntimeError, "background data changed .* in web"):
+                level.step("web", act)
+
+    def test_a_missing_line_is_named_at_the_deadline(self):
+        level, _ = self.level(pause=False, scan_time=0)
+        with self.assertRaisesRegex(TimeoutError, "the scan did not end: no trace line .*changed"):
+            level.trace.wait(0, "the scan did not end", timeout=0.05, event="changed")

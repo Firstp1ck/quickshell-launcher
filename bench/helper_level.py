@@ -5,6 +5,7 @@ import os
 import time
 from unittest import mock
 
+from bench.idle import wait_idle
 from bench.trace import TraceReader, milliseconds
 from tests.support.helper import HelperProcess
 
@@ -27,8 +28,7 @@ QUERIES = (
     ("quick-actions", "screenshot"),
 )
 TOOLS = ("fd", "fzf", "qalc")
-# Longer than the jobs an opening starts in the background.
-REST = 0.3
+SCAN_LIMIT = 15
 
 
 def isolated(home):
@@ -89,6 +89,16 @@ class HelperLevel:
             raise RuntimeError(f"nothing was found for {text!r} in {mode}: {rows[0]['title']}")
         return self.answer_time(since, "query")
 
+    @staticmethod
+    def rest(helper, scan_since=None):
+        """Wait for the jobs of an opening, or the next measure would share the computer with them.
+
+        `scan_since` is the position in the events before the query that started the repository scan.
+        """
+        if scan_since is not None:
+            helper.wait(scan_since, timeout=SCAN_LIMIT, event="changed", modes=["repos"])
+        wait_idle(helper.process.pid)
+
     def answer_time(self, since, operation):
         request = self.trace.wait(since, op=operation)
         generation = request.get("gen", 0)
@@ -105,18 +115,23 @@ class HelperLevel:
                 self.values["helper.start", "process start to ready"].append(elapsed)
             helper, _ = self.start()
             try:
+                self.rest(helper)
                 for _ in range(cold):
                     for mode, text in QUERIES:
                         opened = self.open(helper)
+                        since = len(helper.events)
                         self.values["helper.open", "open to the rows of the main menu"].append(opened)
                         self.values[f"helper.cold.{mode}:{text}", "query to rows, first query after an opening"].append(
                             self.query(helper, mode, text))
+                        # Before the close, which would cancel the scan without an event.
+                        self.rest(helper, since if mode == "repos" else None)
                         helper.close()
                 for _ in range(rounds):
                     self.open(helper)
+                    since = len(helper.events)
                     for mode, text in QUERIES:  # Starts the repository scan, so that it ends before the measuring.
                         self.query(helper, mode, text)
-                    time.sleep(REST)
+                    self.rest(helper, since)
                     for mode, text in QUERIES:
                         for _ in range(repeats):
                             self.values[f"helper.warm.{mode}:{text}", "query to rows, repeated in one opening"].append(

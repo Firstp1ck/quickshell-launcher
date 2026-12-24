@@ -78,6 +78,7 @@ os._exit(rates.thread.is_alive())
 INDEX_BUILT_ELSEWHERE = """
 import os, sys, threading, time
 from pathlib import Path
+from backend import helper as module
 from backend.actions import actions_from_environment
 from backend.helper import EventStream, Helper, Trace
 from tests.support import file_index
@@ -100,9 +101,25 @@ if moment == "during the search":
         helper.workers["index"].finish(time.monotonic() + 10)
         return rows
     helper.search.suggestions = suggestions
+if moment == "before the next opening":
+    signature, looked, resume = module.index_signature, threading.Event(), threading.Event()
+    def slow_signature():
+        result = signature()
+        if threading.current_thread().name == "query":
+            looked.set()
+            resume.wait(10)
+        return result
+    module.index_signature = slow_signature
 if moment != "no query":
     helper.query({"op": "query", "session": 1, "gen": 1, "mode": "files", "text": "report"})
+if moment == "before the next opening":
+    assert looked.wait(10)
+    built()
+    helper.open({"op": "open", "session": 2})
+    resume.set()
 helper.workers["query"].finish(time.monotonic() + 10)
+if moment == "all but the roots":
+    (cache / "files.index").write_bytes(os.fsencode(home / "report-new.txt") + b"\\0")
 if moment in ("after the answer", "between the two files"):
     built()
 gate.set()
@@ -769,6 +786,17 @@ class IndexTests(QuietTestCase):
                 events = self.run_index_script(moment)
                 self.assertEqual([event.get("gen") for event in events], [None, *gens])
 
+    def test_index_whose_roots_are_not_replaced_yet_is_announced(self):
+        os.utime(self.cache / "files.index", (0, 0))
+        events = self.run_index_script("all but the roots")
+        self.assertEqual([event["event"] for event in events], ["ready", "rows", "rows", "changed"])
+        self.assertEqual(events[-1]["modes"], ["files"])
+
+    def test_query_of_an_earlier_session_does_not_make_the_index_look_changed(self):
+        events = self.run_index_script("before the next opening")
+        self.assertEqual([(event["event"], event.get("session")) for event in events],
+                         [("ready", None), ("rows", 1), ("rows", 2)])
+
     def run_index_script(self, moment):
         result = subprocess.run([sys.executable, "-B", "-c", INDEX_BUILT_ELSEWHERE, str(self.home), str(self.cache),
                                  moment], cwd=PROJECT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -952,6 +980,17 @@ class ShutdownTests(QuietTestCase):
         activation = b'{"op": "activate", "session": 1, "gen": 4, "row": %d, "key": "enter"}\n'
         process.stdin.write(activation % 0 + activation % 1)
         self.check_dropped(process, "action, row 0 (session 1, gen 4)", "action, row 1 (session 1, gen 4)")
+        self.assertEqual(self.intents(), [])
+
+    def test_quick_action_whose_close_cannot_be_written_does_not_run(self):
+        process = self.start_unread()
+        process.stdin.write(b'{"op": "open", "session": 1}\n')
+        self.read_event(process)
+        process.stdin.write(b'{"op": "query", "session": 1, "gen": 1, "mode": "quick:audio", "text": ""}\n')
+        self.read_event(process)
+        process.stdout.close()
+        process.stdin.write(b'{"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "enter"}\n')
+        self.check_dropped(process, "action, row 0 (session 1, gen 1)")
         self.assertEqual(self.intents(), [])
 
     def test_activation_that_waits_for_the_history_is_dropped_and_named(self):

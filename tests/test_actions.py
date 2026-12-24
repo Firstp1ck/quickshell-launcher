@@ -139,6 +139,36 @@ class LiveActionTests(LauncherTestCase):
                 with self.assertRaisesRegex(ValueError, "The launcher is ending"):
                     live.copy_text("another")
 
+    def test_ending_does_not_wait_for_a_copy_that_is_being_started(self):
+        self.fake_programs("wl-copy", script=STUBBORN_PROGRAM)
+        live, created, gate, errors = LiveActions(), [], threading.Event(), []
+        self.addCleanup(gate.set)
+        start = subprocess.Popen
+
+        def stalled(*arguments, **options):
+            created.append(start(*arguments, **options))
+            gate.wait(5)
+            return created[0]
+
+        def copy():
+            try:
+                live.copy_text("text")
+            except Exception as error:
+                errors.append(str(error))
+        with mock.patch.object(actions.subprocess, "Popen", stalled):
+            thread = threading.Thread(target=copy, daemon=True)
+            thread.start()
+            wait_until((self.capture / "pid").exists)
+            begin = time.monotonic()
+            live.end_copy(0.2)
+            self.assertLess(time.monotonic() - begin, 1)
+            gate.set()
+            thread.join(0.8)  # Less than the second that a polite end of this program takes.
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, ["The launcher is ending"])
+        self.assertEqual(created[0].returncode, -9)
+        self.assertIsNone(live.copy)
+
     def test_copy_that_fails_or_hangs_is_an_error(self):
         self.fake_programs("wl-copy", script="#!/bin/sh\nexit 3\n")
         with self.assertRaises(subprocess.CalledProcessError):

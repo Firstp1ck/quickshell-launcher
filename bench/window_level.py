@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 
 from bench.data import MENUS
+from bench.idle import wait_idle
 from bench.trace import TraceReader, milliseconds
 from tests.nested import session as nested
 from tests.support import PROJECT, wait_until
@@ -23,7 +24,7 @@ KEYS = (
     ("quick-actions", "screensho", "t"),
 )
 OPENINGS_BEFORE_MEMORY = 10
-# Longer than the pause for more keys, the longest query and a frame together.
+# For the drawing of the interface, whose end no point tells. Everything else is waited for by its own sign.
 REST = 0.4
 # Ends a session whose harness hangs.
 LIFETIME = 15 * 60
@@ -35,6 +36,8 @@ class WindowLevel:
         self.home = home
         self.trace = TraceReader(home.trace)
         self.values = defaultdict(list)
+        self.session_number = None
+        self.generation = 0  # Of the newest question of that session.
 
     def add(self, name, what, value):
         self.values[name, what].append(value)
@@ -65,11 +68,17 @@ class WindowLevel:
     def painted(self, since, **fields):
         return self.trace.wait(since, point="painted", **fields)
 
+    def rest(self):
+        """Wait until neither the interface nor a background job of the helper does anything."""
+        self.trace.wait_quiet(REST)
+        [helper] = self.helpers()
+        wait_idle(helper)
+
     def close(self):
         since = self.trace.mark()
         self.launcher("close")
         self.trace.wait(since, op="close")
-        self.trace.wait_quiet(REST)
+        self.rest()
 
     def measure_cold(self, count):
         for number in range(count + 1):
@@ -80,7 +89,7 @@ class WindowLevel:
             if number:
                 self.add("window.cold", "toggle without an instance to the first rows on screen",
                          milliseconds(begin, painted))
-            self.trace.wait_quiet(REST)
+            self.rest()
         self.close()
 
     def measure_warm(self, count):
@@ -104,28 +113,56 @@ class WindowLevel:
     def enter(self, mode):
         """Open the launcher in a mode, the way a user does."""
         _, since = self.open()
-        self.painted(since, gen=0)
+        self.session_number, self.generation = self.painted(since, gen=0)["session"], 0
         if mode == "main":
             return
         menu = "conversions" if mode.startswith("convert:") else mode
-        self.step(menu, lambda: self.session.press(*["Down"] * MENUS.index(menu), "Return"))
+        choose = lambda: self.session.press(*["Down"] * MENUS.index(menu), "Return")
+        if menu == "repos":
+            self.enter_repositories(choose)
+        else:
+            self.step(menu, choose)
         if mode != menu:
             self.step(mode, lambda: self.session.press("Return"))
 
-    def step(self, mode, act):
-        """Do something that asks one question; return the question and when its rows were on screen."""
+    def enter_repositories(self, choose):
+        """Enter the mode and wait for the scan it starts, whose end makes the interface repeat the question."""
+        since = self.trace.mark()
+        choose()
+        self.question(since, "repos")  # Its rows may never be painted, if the scan ends before them.
+        self.trace.wait(since, "the repository scan did not end", event="changed")
+        repeated = self.question(since, "repos")
+        self.trace.wait(since, "the repositories the scan found are not on screen", point="painted",
+                        session=self.session_number, gen=repeated["gen"])
+
+    def question(self, since, mode, changes=1):
+        """Return the query for the last of the next changes of text or mode, or for a repetition.
+
+        Each of them takes one generation. A query of an earlier one is sent only if the interface did not
+        wait for more keys.
+        """
+        self.generation += changes
+        return self.trace.wait(since, "the interface did not ask", op="query", mode=mode,
+                               session=self.session_number, gen=self.generation)
+
+    def step(self, mode, act, changes=1):
+        """Change the text or the mode; return the last question this asks and when its rows were on screen."""
         since = self.trace.mark()
         act()
-        question = self.trace.wait(since, op="query", mode=mode)
-        return question, self.painted(since, session=question["session"], gen=question["gen"])
+        question = self.question(since, mode, changes)
+        painted = self.painted(since, session=question["session"], gen=question["gen"])
+        # Then the interface repeats its question, and that one took the generation of a key.
+        if any(line.get("event") == "changed" and line["ts"] < painted["ts"] for line in self.trace.lines[since:]):
+            raise RuntimeError(f"background data changed while the rows of a key in {mode} were awaited")
+        return question, painted
 
     def measure_keys(self, rounds, repeats):
         for _ in range(rounds):
             for mode, before, key in KEYS:
                 self.enter(mode)
-                self.trace.wait_quiet(REST)
-                self.session.type_text(before)
-                self.trace.wait_quiet(REST)
+                self.rest()
+                self.step(mode, lambda: self.session.type_text(before), changes=len(before))
+                self.rest()
                 for _ in range(repeats):
                     begin = time.monotonic_ns()
                     question, painted = self.step(mode, lambda: self.session.type_text(key))
