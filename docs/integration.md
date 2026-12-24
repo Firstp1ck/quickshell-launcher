@@ -29,11 +29,16 @@ These four points were decided while the launcher was built. Check them before y
 
 ## Try it on another key
 
-1. Open `~/.config/hypr/hyprland.lua` and add this line above `-- BEGIN firstpick.keybindings apply`. There the keybindings editor sees the new binding too.
+1. Open `~/.config/hypr/hyprland.lua` and add these lines above `-- BEGIN firstpick.keybindings apply`. There the keybindings editor sees the new binding too.
 
    ```lua
-   dofile("/mnt/SSD_NVME_4TB/GitHub/quickshell-launcher/hypr/launcher.lua")
+   local loaded, problem = pcall(dofile, "/mnt/SSD_NVME_4TB/GitHub/quickshell-launcher/hypr/launcher.lua")
+   if not loaded then
+       hl.notification.create({ text = "Quickshell launcher: " .. tostring(problem), timeout = 15000 })
+   end
    ```
+
+   Without `pcall`, a missing checkout or a disk that is not mounted at login would stop the rest of your Hyprland configuration. With it, Hyprland shows the reason in a notification and applies everything else.
 
 2. Save the file. Hyprland reloads its configuration by itself. If it does not, run `hyprctl reload`.
 3. Check that the configuration has no errors and that the binding exists:
@@ -99,7 +104,7 @@ Three other parts still belong to Wofi, and you can leave them:
 
 Undo the steps in this order. After step 3, Wofi is back on Super + Space.
 
-1. Remove the `dofile` line from `~/.config/hypr/hyprland.lua`. This removes the binding, the dimming rule and the start at login.
+1. Remove the lines you added to `~/.config/hypr/hyprland.lua`. This removes the binding, the dimming rule and the start at login.
 2. Restore the binding in `~/.config/hypr/sources_lua/keybindings.lua`, if you disabled it.
 3. Run `hyprctl reload`, then `hyprctl configerrors`.
 4. Stop the running launcher. Removing the configuration does not end it.
