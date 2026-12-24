@@ -1,12 +1,16 @@
 """--install, --uninstall and --version of the AppImage: one unpacked copy and one command, for one user."""
 
+from contextlib import contextmanager
+import fcntl
 import os
 from pathlib import Path
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 PROGRAM = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROGRAM))
@@ -18,6 +22,7 @@ SHELL_MARKER = "#!/bin/sh\n" + MARKER
 # This file in a directory says that the whole directory may be removed.
 FOLDER_MARKER = ".quickshell-launcher"
 CONTROL_SECONDS = 40  # Longer than the limits inside bin/quickshell-launcher together.
+LOCK_SECONDS = 60
 
 
 class InstallError(RuntimeError):
@@ -37,13 +42,64 @@ def exists(path):
     return path.exists() or path.is_symlink()
 
 
+def regular_file(path):
+    """Tell whether this is a file itself. A symlink to one proves nothing about who made the link."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def owned_command():
     path = command_path()
-    return path.is_file() and not path.is_symlink() and path.read_bytes().startswith(SHELL_MARKER.encode())
+    return regular_file(path) and path.read_bytes().startswith(SHELL_MARKER.encode())
 
 
 def owned_folder(path):
-    return path.is_dir() and not path.is_symlink() and (path / FOLDER_MARKER).is_file()
+    marker = path / FOLDER_MARKER
+    return not path.is_symlink() and regular_file(marker) and marker.read_bytes() == MARKER.encode()
+
+
+def current(stream, path):
+    """Tell whether an open file is still the one at this path."""
+    try:
+        return os.path.samestat(os.fstat(stream.fileno()), path.lstat())
+    except FileNotFoundError:
+        return False
+
+
+@contextmanager
+def only_one(root):
+    """Keep other installations and removals out, and leave nothing of the lock behind."""
+    path = root / ".install-lock"
+    deadline = time.monotonic() + LOCK_SECONDS
+    while time.monotonic() < deadline:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            stream = path.open("a")
+        except FileNotFoundError:
+            time.sleep(0.1)  # Another one ended here and removed the directory.
+            continue
+        with stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # The one before removes the file when it ends, and a lock on a removed file keeps nobody out.
+                locked = current(stream, path)
+            except BlockingIOError:
+                locked = False
+            if not locked:
+                time.sleep(0.1)
+                continue
+            try:
+                yield
+            finally:
+                path.unlink(missing_ok=True)
+                try:
+                    root.rmdir()
+                except OSError:
+                    pass  # The installation is in there, or something that is not ours.
+            return
+    raise InstallError("Nothing was changed, because another installation or removal does not end")
 
 
 def refuse_foreign_files():
@@ -88,11 +144,21 @@ def remove_folder(path):
     path.rmdir()
 
 
-def staging(root):
-    """Return a new directory of ours, after removing those that an interrupted run left behind."""
+def end_staging(app, staged):
+    """Remove a staging directory. An old copy in it that nothing has replaced goes back first."""
+    if owned_folder(staged / "old") and not exists(app):
+        (staged / "old").rename(app)
+    remove_folder(staged)
+
+
+def recover(root):
+    """Finish what interrupted runs left behind. The caller holds the lock, so none of it is still in use."""
     for left in root.glob(".app-*"):
         if owned_folder(left):
-            remove_folder(left)
+            end_staging(root / "app", left)
+
+
+def staging(root):
     staged = Path(tempfile.mkdtemp(prefix=".app-", dir=root))
     (staged / FOLDER_MARKER).write_text(MARKER)
     return staged
@@ -113,13 +179,13 @@ def write_command(app):
 
 def install(bundle):
     """Install or update. Tell whether a running launcher was replaced and started again."""
-    refuse_foreign_files()
     root = data_folder()
     app = root / "app"
+    refuse_foreign_files()
+    recover(root)
     if app.resolve() == bundle:
         write_command(app)
         return False
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
     staged = staging(root)
     try:
         # What takes long or can fail for lack of space comes before the running launcher is stopped.
@@ -130,7 +196,7 @@ def install(bundle):
             app.rename(staged / "old")
         (staged / "new").rename(app)
     finally:
-        remove_folder(staged)
+        end_staging(app, staged)
     write_command(app)
     if restart:
         status, errors = control(app, "start")
@@ -140,21 +206,19 @@ def install(bundle):
 
 
 def uninstall(bundle):
-    refuse_foreign_files()
     root = data_folder()
+    refuse_foreign_files()
+    recover(root)
     if not exists(root / "app") and not exists(command_path()):
         raise InstallError(f"There is no installation in {root}.")
     stop_running(bundle)
     command_path().unlink(missing_ok=True)
     if exists(root / "app"):
-        # Moved first, because an interrupted removal could take the marker and leave the rest.
+        # Moved first, because an interrupted removal could take the marker and leave the rest. Not to `old`, which
+        # the next run would bring back.
         staged = staging(root)
-        (root / "app").rename(staged / "old")
+        (root / "app").rename(staged / "removed")
         remove_folder(staged)
-    try:
-        root.rmdir()
-    except OSError:
-        pass  # Something else is in there, and it is not ours.
 
 
 def main(arguments):
@@ -165,14 +229,16 @@ def main(arguments):
     if arguments == ["--version"]:
         print(__version__)
     elif arguments == ["--install"]:
-        restarted = install(bundle)
+        with only_one(data_folder()):
+            restarted = install(bundle)
         print(f"Installed Quickshell Launcher {__version__}: {command_path()}")
         if restarted:
             print("The running launcher was replaced and started again.")
         if str(command_path().parent) not in os.environ["PATH"].split(":"):
             print(f"{command_path().parent} is not in your PATH, so call the command with its whole path.")
     elif arguments == ["--uninstall"]:
-        uninstall(bundle)
+        with only_one(data_folder()):
+            uninstall(bundle)
         print("Removed Quickshell Launcher. Histories, caches and settings were kept.")
     return 0
 

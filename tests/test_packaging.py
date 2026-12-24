@@ -1,5 +1,6 @@
 """The parts of the AppImage that need no build: AppRun, serve.sh and install.py, in a bundle with a fake qs."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,20 @@ from tests.test_wrapper import FAKE_QS
 
 # The bundled Python gets PYTHONHOME, which the Python of this computer must not follow.
 PYTHON = f'#!/bin/sh\nexec "{sys.executable}" -B -E "$@"\n'
+MARKER = "# Managed by Quickshell Launcher\n"
+# Runs install.py with a problem at the moment when the new copy is moved to its place.
+INSTALL_WITH = """
+import os, sys
+sys.path.insert(0, os.environ["PROGRAM"])
+import install
+real = install.Path.rename
+def rename(path, target):
+    if path.name == "new":
+        {problem}
+    return real(path, target)
+install.Path.rename = rename
+install.main(["--install"])
+"""
 RECORD = '#!/bin/sh\nenv -0 > "$RECORD/$$.new"\nmv "$RECORD/$$.new" "$RECORD/${0##*/}"\n'
 START_BOTH = """
 import os, sys
@@ -203,11 +218,96 @@ class InstallTest(BundleTestCase):
         self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
 
     def test_what_an_interrupted_update_left_is_removed(self):
-        write_text(self.data / ".app-old/.quickshell-launcher", "")
+        write_text(self.data / ".app-old/.quickshell-launcher", MARKER)
         write_text(self.data / ".app-old/new/file", "")
         write_text(self.data / ".app-foreign/file", "")
         self.succeed("--install")
         self.assertEqual({path.name for path in self.data.iterdir()}, {"app", ".app-foreign"})
+
+    def install_with(self, problem):
+        """Run an update in which moving the new copy to its place meets this problem."""
+        program = self.bundle / "usr/share/quickshell-launcher"
+        return subprocess.run([sys.executable, "-B", "-c", INSTALL_WITH.format(problem=problem)], cwd=self.root,
+                              env={**self.environment, "PROGRAM": str(program), "APPDIR": str(self.bundle)},
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
+
+    def installed_before(self):
+        self.succeed("--install")
+        write_text(self.data / "app/before", "")
+
+    def assert_old_installation(self):
+        self.assertTrue((self.data / "app/before").exists())
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+        self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
+
+    def test_a_failed_update_keeps_the_old_installation(self):
+        self.installed_before()
+        done = self.install_with('raise OSError("no such luck")')
+        self.assertIn("no such luck", done.stderr)
+        self.assert_old_installation()
+
+    def test_an_old_installation_that_only_staging_holds_is_recovered(self):
+        self.installed_before()
+        self.assertEqual(self.install_with("os._exit(9)").returncode, 9)
+        self.assertFalse((self.data / "app").exists())
+        # The next update fails too, so what is there afterwards is the recovered copy.
+        self.install_with('raise OSError("no such luck")')
+        self.assert_old_installation()
+
+    def test_removal_after_an_interrupted_update_leaves_nothing(self):
+        self.installed_before()
+        self.assertEqual(self.install_with("os._exit(9)").returncode, 9)
+        self.succeed("--uninstall")
+        self.assertFalse(self.command.exists() or self.data.exists())
+
+    def test_two_installations_do_not_disturb_each_other(self):
+        program = self.bundle / "usr/share/quickshell-launcher/install.py"
+        program.write_text(re.sub(r"(?m)^LOCK_SECONDS = \d+", "LOCK_SECONDS = 1", program.read_text()))
+        write_text(self.data / ".app-busy/.quickshell-launcher", MARKER)
+        write_text(self.data / ".app-busy/new/file", "")
+        with (self.data / ".install-lock").open("w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            for option in ("--install", "--uninstall"):
+                with self.subTest(option):
+                    status, _, errors = self.run_bundle(option)
+                    self.assertEqual(status, 1)
+                    self.assertIn("another installation or removal does not end", errors)
+                    self.assertTrue((self.data / ".app-busy/new/file").exists())
+        self.succeed("--install")
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+
+    def test_installations_at_the_same_time_all_succeed(self):
+        calls = [subprocess.Popen([self.bundle / "AppRun", "--install"], env=self.environment, cwd=self.root,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                 for _ in range(4)]
+        for call in calls:
+            errors = call.communicate(timeout=60)[1]
+            self.assertEqual((call.returncode, errors), (0, ""))
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+
+    def test_a_marker_that_proves_nothing_protects_a_directory(self):
+        elsewhere = self.root / "elsewhere"
+        write_text(elsewhere, MARKER)
+        for folder in (self.data / "app", self.data / ".app-foreign"):
+            marker = folder / ".quickshell-launcher"
+            for name, make in (("symlink", lambda: marker.symlink_to(elsewhere)),
+                               ("other text", lambda: marker.write_text("of somebody else"))):
+                with self.subTest(folder.name, marker=name):
+                    write_text(folder / "file", "of somebody else")
+                    make()
+                    for option in ("--install", "--uninstall"):
+                        self.run_bundle(option)
+                        self.assertTrue((folder / "file").exists(), option)
+                shutil.rmtree(self.data, ignore_errors=True)
+
+    def test_a_command_that_is_a_symlink_is_not_ours(self):
+        target = self.root / "elsewhere"
+        write_text(target, "#!/bin/sh\n" + MARKER)
+        self.command.parent.mkdir(parents=True)
+        self.command.symlink_to(target)
+        for option in ("--install", "--uninstall"):
+            self.assertIn("belongs to something else", self.run_bundle(option)[2])
+        self.assertTrue(self.command.is_symlink() and target.exists())
 
     def test_files_of_others_are_not_touched(self):
         for path in (self.command, self.data / "app/file"):
@@ -230,6 +330,7 @@ class InstallTest(BundleTestCase):
         self.assertIn("Nothing was changed", errors)
         self.assertTrue((self.data / "app/old").exists())
         self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+
 
 
 class ReleaseFilesTest(unittest.TestCase):
