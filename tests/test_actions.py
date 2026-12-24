@@ -3,11 +3,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
+from unittest import mock
 
 from backend import actions, engine
 from backend.actions import LiveActions, RecordingActions, actions_from_environment
-from tests.support import PROJECT, LauncherTestCase, desktop_entry, wait_until, write_executable
+from tests.support import (PROJECT, STUBBORN_PROGRAM, LauncherTestCase, desktop_entry, wait_until,
+                           write_executable)
 
 
 NULL = {"0": "/dev/null", "1": "/dev/null", "2": "/dev/null"}
@@ -102,6 +105,47 @@ class LiveActionTests(LauncherTestCase):
         self.assertEqual(program["args"], ["--type", "text/plain"])
         self.assertEqual(program["stdin"].encode("latin-1"), text.encode())
         self.assertEqual((program["fds"]["1"], program["fds"]["2"]), ("/dev/null", "/dev/null"))
+
+    def start_copy(self, live):
+        """Copy in a thread; return it, the list its error goes to and the pid of the fake wl-copy."""
+        errors = []
+
+        def copy():
+            try:
+                live.copy_text("text")
+            except Exception as error:
+                errors.append(error)
+        thread = threading.Thread(target=copy, daemon=True)
+        thread.start()
+        wait_until((self.capture / "pid").exists)
+        return thread, errors, int((self.capture / "pid").read_text())
+
+    def test_ending_a_copy_that_hangs(self):
+        polite = STUBBORN_PROGRAM.replace("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n", "")
+        for name, script, status in (("terminated", polite, -15), ("killed", STUBBORN_PROGRAM, -9)):
+            with self.subTest(name):
+                (self.capture / "pid").unlink(missing_ok=True)
+                self.fake_programs("wl-copy", script=script)
+                live = LiveActions()
+                thread, errors, pid = self.start_copy(live)
+                begin = time.monotonic()
+                live.end_copy(0.2)
+                self.assertLess(time.monotonic() - begin, 1)
+                self.assertFalse(Path(f"/proc/{pid}").exists())
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual([error.returncode for error in errors], [status])
+                self.assertIsNone(live.copy)
+                with self.assertRaisesRegex(ValueError, "The launcher is ending"):
+                    live.copy_text("another")
+
+    def test_copy_that_fails_or_hangs_is_an_error(self):
+        self.fake_programs("wl-copy", script="#!/bin/sh\nexit 3\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            LiveActions().copy_text("text")
+        self.fake_programs("wl-copy", script="#!/bin/sh\nexec sleep 20\n")
+        with mock.patch.object(actions, "COPY_LIMIT", 0.2), self.assertRaises(subprocess.TimeoutExpired):
+            LiveActions().copy_text("text")
 
     def test_notification(self):
         self.use_live_actions("notify-send")

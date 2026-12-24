@@ -11,12 +11,13 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from backend.engine import QUICK_ACTIONS
+from backend.engine import QUICK_ACTIONS, stop_process
 from backend.paths import resolve_paths
 
 
 PROJECT = Path(__file__).resolve().parents[1]
 QUICK_ACTION_DELAY = 0.2
+COPY_LIMIT = 3
 
 
 def web_search_command(query):
@@ -77,10 +78,45 @@ def leave_caller_session():
 class LiveActions:
     """Runs the real commands."""
 
+    def __init__(self):
+        self.copy_lock = threading.Lock()  # Guards the two below; never held while a copy is waited for.
+        self.copy = None  # The wl-copy that has not returned yet.
+        self.copies_ended = False
+
     def copy_text(self, text):
-        # wl-copy stays in the background to serve the clipboard, so it must not hold a pipe.
-        subprocess.run(["wl-copy", "--type", "text/plain"], input=text.encode(), check=True, timeout=3,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        with self.copy_lock:
+            if self.copies_ended:
+                raise ValueError("The launcher is ending")
+            # wl-copy leaves a process behind that serves the clipboard, so it must not hold a pipe.
+            process = self.copy = subprocess.Popen(["wl-copy", "--type", "text/plain"], stdin=subprocess.PIPE,
+                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                   start_new_session=True)
+        try:
+            process.communicate(text.encode(), timeout=COPY_LIMIT)
+        finally:
+            stop_process(process)
+            with self.copy_lock:
+                self.copy = None  # The process object holds the text.
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, process.args)
+
+    def end_copy(self, limit):
+        """End a wl-copy that has not returned, within twice the limit, and start no other one.
+
+        The process that a finished wl-copy left behind to serve the clipboard is not touched.
+        """
+        with self.copy_lock:
+            self.copies_ended = True
+            process = self.copy
+        if process is None:
+            return
+        for end in (process.terminate, process.kill):
+            end()
+            try:
+                process.wait(limit)
+                return
+            except subprocess.TimeoutExpired:
+                continue
 
     def start_application(self, app_id):
         # Imported here so that the delayed quick-action step does not load Gio.
@@ -136,6 +172,9 @@ class RecordingActions:
         data = text.encode()
         self._record("copy", argv=["wl-copy", "--type", "text/plain"], length=len(data),
                      sha256=hashlib.sha256(data).hexdigest())
+
+    def end_copy(self, limit):
+        """Nothing was started, so nothing has to end."""
 
     def start_application(self, app_id):
         self._record("start-application", id=app_id)

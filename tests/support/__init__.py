@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import sqlite3
 import subprocess
 import sys
@@ -44,6 +45,20 @@ def wait_until(probe, timeout=5, message="condition was not met in time"):
             return result
         time.sleep(0.01)
     raise AssertionError(message)
+
+
+def read_line(stream, timeout=5):
+    """Read one line of an unbuffered binary pipe, or fail at the deadline; no other line may follow it yet."""
+    data = b""
+    deadline = time.monotonic() + timeout
+    while not data.endswith(b"\n"):
+        if not select.select([stream], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise AssertionError(f"no complete line in time, only {data!r}")
+        chunk = os.read(stream.fileno(), 65536)
+        if not chunk:
+            raise AssertionError(f"the pipe was closed after {data!r}")
+        data += chunk
+    return data
 
 
 class LauncherTestCase(unittest.TestCase):

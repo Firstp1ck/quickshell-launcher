@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import select
 import signal
 import subprocess
 import sys
@@ -14,8 +13,8 @@ import time
 
 from backend import engine, protocol
 from tests.support import (PROJECT, STUBBORN_PROGRAM, clipboard_database, desktop_entry, file_index, rate_cache,
-                           rate_source, wait_until, write_executable, write_text)
-from tests.support.helper import HelperTestCase, is_running
+                           rate_source, read_line, wait_until, write_executable, write_text)
+from tests.support.helper import HelperProcess, HelperTestCase, is_running
 
 
 MENUS = ["Find files and directories", "Search the web", "Convert currencies and units", "Calculate",
@@ -75,18 +74,56 @@ os._exit(rates.thread.is_alive())
 """
 
 
+# The gate keeps the helper's own first look at the index back, until another process has built it.
+INDEX_BUILT_ELSEWHERE = """
+import os, sys, threading, time
+from pathlib import Path
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace
+from tests.support import file_index
+trace = Trace()
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+helper.start()
+gate = threading.Event()
+helper.workers["index"].submit(gate.wait, 10)
+home, cache, moment = (*map(Path, sys.argv[1:3]), sys.argv[3])
+built = lambda: file_index(cache, [home / "report.txt"], [home])
+if moment == "between the two files":
+    (cache / "files.index").write_bytes(b"")
+helper.open({"op": "open", "session": 1})
+if moment == "during the search":
+    search = helper.search.suggestions
+    def suggestions(*arguments):
+        rows = search(*arguments)
+        built()
+        gate.set()
+        helper.workers["index"].finish(time.monotonic() + 10)
+        return rows
+    helper.search.suggestions = suggestions
+if moment != "no query":
+    helper.query({"op": "query", "session": 1, "gen": 1, "mode": "files", "text": "report"})
+helper.workers["query"].finish(time.monotonic() + 10)
+if moment in ("after the answer", "between the two files"):
+    built()
+gate.set()
+helper.workers["index"].finish(time.monotonic() + 10)
+os._exit(helper.workers["index"].thread.is_alive())
+"""
+
+
 # A close waits for the lock, so the point behind it is handled only after the release.
 HELD_LOCK = """
 import os, threading, time
 from backend.actions import actions_from_environment
-from backend.helper import EventStream, Helper, Trace, serve
+from backend.helper import EventStream, Helper, Trace, read_requests, serve
 from queue import SimpleQueue
 trace = Trace(os.environ["LAUNCHER_TRACE"])
 helper = Helper(EventStream(1, trace), trace, actions_from_environment())
 requests, writer = os.pipe()
-ended = SimpleQueue()
+lines, ended = SimpleQueue(), SimpleQueue()
 with helper.lock:
-    threading.Thread(target=serve, args=(helper, requests, ended), daemon=True).start()
+    threading.Thread(target=read_requests, args=(requests, lines, ended), daemon=True).start()
+    threading.Thread(target=serve, args=(helper, lines, ended), daemon=True).start()
     os.write(writer, b'{"op": "close", "session": 1}\\n{"op": "trace", "point": "hidden", "session": 1, "gen": 0}\\n')
     time.sleep(1)
     with open(os.environ["FAKE_CAPTURE"] + "/released", "w") as output:
@@ -95,6 +132,36 @@ os.close(writer)
 ended.get(timeout=10)
 assert ended.get(timeout=10) == 0
 os._exit(0)
+"""
+
+
+# Looks through every object of the process for a text, while the activation still waits in the queue.
+QUEUED_CLIPBOARD = """
+import gc, os, sys, threading, time
+from backend.actions import actions_from_environment
+from backend.helper import EventStream, Helper, Trace
+wanted = bytes.fromhex(sys.argv[1])  # Not as text, or the search would find itself.
+trace = Trace()
+helper = Helper(EventStream(1, trace), trace, actions_from_environment())
+helper.start()
+gate = threading.Event()
+helper.workers["actions"].submit(gate.wait, 10)
+def remaining():
+    gc.collect()
+    found = 0
+    for item in gc.get_objects():
+        found += sum(isinstance(part, str) and wanted in part.encode(errors="replace") for part in gc.get_referents(item))
+    return found
+helper.open({"op": "open", "session": 1})
+helper.query({"op": "query", "session": 1, "gen": 1, "mode": "clipboard", "text": ""})
+helper.workers["query"].finish(time.monotonic() + 10)
+before = remaining()
+helper.activate({"op": "activate", "session": 1, "gen": 1, "row": 0, "key": "enter"})
+helper.close({"op": "close", "session": 1})
+print(before > 0, remaining(), file=sys.stderr)
+gate.set()
+helper.workers["actions"].finish(time.monotonic() + 10)
+os._exit(helper.workers["actions"].thread.is_alive())
 """
 
 
@@ -176,6 +243,47 @@ class StartTests(QuietTestCase):
         wait_until(announced, timeout=10)
         self.assertEqual(helper.wait(event="changed"), {"event": "changed", "modes": ["main"]})
         self.assertIn("New Program", titles(helper.query("main")))
+
+    def hold_start(self):
+        """Start a helper that waits for the import lock; return it and the lock."""
+        self.state.mkdir(parents=True, exist_ok=True)
+        lock = (self.state / "import.lock").open("w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        helper = HelperProcess(self.stderr)
+        self.helpers.append(helper)
+        opened = str(self.state / "import.lock")
+        wait_until(lambda: opened in self.open_files(helper.process.pid), message="the helper does not wait")
+        return helper, lock
+
+    @staticmethod
+    def open_files(pid):
+        targets = []
+        for path in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                targets.append(os.readlink(path))
+            except OSError:
+                continue  # Closed since the directory was read.
+        return targets
+
+    def test_end_of_input_ends_a_helper_whose_start_still_waits(self):
+        helper, _ = self.hold_start()
+        helper.process.stdin.close()
+        status, seconds = helper.finish()
+        self.assertEqual(status, 0)
+        self.assertLess(seconds, 2)
+        self.assertEqual(helper.events, [])
+
+    def test_requests_received_during_the_start_are_handled_in_order_afterwards(self):
+        helper, lock = self.hold_start()
+        helper.send("open", session=1)
+        helper.send("first")
+        helper.send("second")
+        self.assertEqual(helper.events, [])
+        lock.close()
+        helper.wait(event="error", message="Unknown request: second")
+        self.assertEqual([event.get("message", event["event"]) for event in helper.events],
+                         ["ready", "rows", "Unknown request: first", "Unknown request: second"])
 
     def test_malformed_action_adapter_ends_the_start(self):
         os.environ["LAUNCHER_ACTIONS"] = "live"
@@ -641,6 +749,33 @@ class IndexTests(QuietTestCase):
         self.assertEqual(titles(helper.query("files", "reporttxt")), ["File: report.txt"])
         self.assertEqual(len(self.held("fd", "index")), 1)
 
+    def test_index_finished_elsewhere_before_the_first_look_is_announced(self):
+        index, roots = self.cache / "files.index", self.cache / "files-roots.json"
+        for moment, order in (("after the answer", ["rows", "changed"]),
+                              ("between the two files", ["rows", "changed"]),
+                              ("during the search", ["changed", "rows"])):
+            with self.subTest(moment):
+                index.unlink()
+                roots.unlink()
+                events = self.run_index_script(moment)
+                self.assertEqual([event["event"] for event in events], ["ready", "rows", *order])
+                self.assertEqual(titles(next(event for event in events if event.get("gen") == 1)["rows"]),
+                                 ["Building file suggestions…"])
+                self.assertEqual(next(event for event in events if event["event"] == "changed")["modes"], ["files"])
+
+    def test_unchanged_index_is_not_announced(self):
+        for moment, gens in (("no query", [0]), ("nothing built", [0, 1])):
+            with self.subTest(moment):
+                events = self.run_index_script(moment)
+                self.assertEqual([event.get("gen") for event in events], [None, *gens])
+
+    def run_index_script(self, moment):
+        result = subprocess.run([sys.executable, "-B", "-c", INDEX_BUILT_ELSEWHERE, str(self.home), str(self.cache),
+                                 moment], cwd=PROJECT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
     def test_failed_build_is_reported(self):
         write_text(self.config / "quickshell-launcher/search-roots", "/does/not/exist\n")
         helper = self.start()
@@ -746,16 +881,18 @@ class ShutdownTests(QuietTestCase):
         self.assertEqual(helper.finish()[0], 0)
 
     @staticmethod
-    def pipe_is_full(descriptor):
-        waiting = int.from_bytes(fcntl.ioctl(descriptor, termios.FIONREAD, bytes(4)), sys.byteorder)
-        # Less than one page may stay free while a longer write waits.
-        return waiting > fcntl.fcntl(descriptor, fcntl.F_GETPIPE_SZ) - 4096
+    def unread_bytes(descriptor):
+        return int.from_bytes(fcntl.ioctl(descriptor, termios.FIONREAD, bytes(4)), sys.byteorder)
 
-    def start_unread(self):
+    def pipe_is_full(self, descriptor):
+        # Less than one page may stay free while a longer write waits.
+        return self.unread_bytes(descriptor) > fcntl.fcntl(descriptor, fcntl.F_GETPIPE_SZ) - 4096
+
+    def start_unread(self, stderr=None):
         """Start a helper whose events only read_event() reads."""
         with self.stderr.open("ab") as errors:
             process = subprocess.Popen([sys.executable, "-B", "-m", "backend.helper"], cwd=PROJECT, bufsize=0,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr or errors)
         for cleanup in (process.stdin.close, process.stdout.close, process.wait, process.kill):
             self.addCleanup(cleanup)
         self.assertEqual(self.read_event(process)["event"], "ready")
@@ -763,15 +900,7 @@ class ShutdownTests(QuietTestCase):
 
     def read_event(self, process):
         """Read one event with a deadline; none may follow it yet."""
-        data = b""
-        deadline = time.monotonic() + 5
-        while not data.endswith(b"\n"):
-            ready = select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]
-            self.assertTrue(ready, "the helper wrote no complete event in time")
-            chunk = process.stdout.read(65536)
-            self.assertTrue(chunk, "the helper closed the event pipe")
-            data += chunk
-        return json.loads(data)
+        return json.loads(read_line(process.stdout))
 
     def test_full_event_pipe_does_not_delay_the_exit(self):
         for number in range(300):
@@ -794,6 +923,75 @@ class ShutdownTests(QuietTestCase):
                     end(process)
                     self.assertEqual(process.wait(5), 0)
                     self.assertLess(time.monotonic() - begin, 2)
+
+    def check_dropped(self, process, *names):
+        """Close the input and check the exit and the activations named on standard error."""
+        begin = time.monotonic()
+        process.stdin.close()
+        self.assertEqual(process.wait(5), 0)
+        self.assertLess(time.monotonic() - begin, 2)
+        self.assertEqual(self.stderr.read_text().splitlines(),
+                         [f"Launcher helper: dropped an activation that had not ended at the exit: {name}"
+                          for name in names])
+
+    def test_activation_whose_effect_cannot_be_written_is_dropped_and_named(self):
+        process = self.start_unread()
+        process.stdin.write(b'{"op": "open", "session": 1}\n')
+        self.read_event(process)
+        query = '{"op": "query", "session": 1, "gen": %d, "mode": "%s", "text": "%s"}\n'
+        process.stdin.write((query % (1, "quick:audio", "")).encode())
+        length = len(read_line(process.stdout))
+        process.stdin.write((query % (2, "web", "x")).encode())
+        length += len(read_line(process.stdout))
+        # The web rows leave exactly the room that the rows of the action need, so its effect finds none.
+        size = fcntl.fcntl(process.stdout.fileno(), fcntl.F_SETPIPE_SZ, 4096)
+        process.stdin.write((query % (3, "web", "x" * (size - length + 1))).encode())
+        wait_until(lambda: self.unread_bytes(process.stdout.fileno()), message="the first rows were not sent")
+        process.stdin.write((query % (4, "quick:audio", "")).encode())
+        wait_until(lambda: self.unread_bytes(process.stdout.fileno()) == size, message="the event pipe did not fill")
+        activation = b'{"op": "activate", "session": 1, "gen": 4, "row": %d, "key": "enter"}\n'
+        process.stdin.write(activation % 0 + activation % 1)
+        self.check_dropped(process, "action, row 0 (session 1, gen 4)", "action, row 1 (session 1, gen 4)")
+        self.assertEqual(self.intents(), [])
+
+    def test_activation_that_waits_for_the_history_is_dropped_and_named(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        with (self.state / "history.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process = self.start_unread()
+            process.stdin.write(b'{"op": "open", "session": 1}\n')
+            row = index_of(self.read_event(process)["rows"], title="Calculate")
+            process.stdin.write(b'{"op": "activate", "session": 1, "gen": 0, "row": %d, "key": "enter"}\n' % row)
+            self.check_dropped(process, f"submenu, row {row} (session 1, gen 0)")
+        self.assertEqual(process.stdout.read(), b"")
+        self.assertEqual(self.usage(), {})
+
+    def test_activations_that_were_never_dispatched_are_named(self):
+        for number in range(300):
+            desktop_entry(self.system, f"entry-{number}", title=f"Entry {number} " + "x" * 300)
+        process = self.start_unread()
+        process.stdin.write(b'{"op": "open", "session": 1}\n')
+        wait_until(lambda: self.pipe_is_full(process.stdout.fileno()), message="the event pipe did not fill")
+        process.stdin.write(b'{"op": "activate", "session": 1, "gen": 0, "row": 3, "key": "enter"}\n'
+                            b'{"op": "frobnicate"}\n')
+        self.check_dropped(process, "unknown, row 3 (session 1, gen 0)")
+
+    def test_full_standard_error_does_not_delay_the_exit(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        with (self.state / "history.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            reading, writing = os.pipe()
+            self.addCleanup(os.close, reading)
+            self.addCleanup(os.close, writing)
+            os.write(writing, b"x" * fcntl.fcntl(writing, fcntl.F_GETPIPE_SZ))
+            process = self.start_unread(stderr=writing)
+            process.stdin.write(b'{"op": "open", "session": 1}\n')
+            self.read_event(process)
+            process.stdin.write(b'{"op": "activate", "session": 1, "gen": 0, "row": 0, "key": "enter"}\n')
+            begin = time.monotonic()
+            process.stdin.close()
+            self.assertEqual(process.wait(5), 0)
+            self.assertLess(time.monotonic() - begin, 2)
 
     def test_rows_that_could_not_be_written_cannot_be_activated(self):
         trace = self.root / "trace.jsonl"
@@ -847,6 +1045,45 @@ class IsolationTests(QuietTestCase):
         self.assertEqual((self.capture / "copied").read_bytes(), b"exact\ntext ")
         self.check_nothing_holds_the_pipe(helper, pid)
 
+    def test_exit_ends_a_copy_that_hangs(self):
+        endings = {"end of input": lambda helper: helper.process.stdin.close(),
+                   "SIGTERM": lambda helper: helper.process.terminate()}
+        self.use_live_actions()
+        write_executable(self.root / "fake bin/wl-copy", STUBBORN_PROGRAM)
+        clipboard_database(self.home / ".clipboard.sqlite", ["text"])
+        for name, end in endings.items():
+            with self.subTest(name):
+                (self.capture / "pid").unlink(missing_ok=True)
+                helper = self.start()
+                helper.open()
+                helper.query("clipboard")
+                helper.send("activate", session=1, gen=1, row=0, key="enter")
+                wait_until((self.capture / "pid").exists)
+                pid = int((self.capture / "pid").read_text())
+                end(helper)
+                status, seconds = helper.finish()
+                self.assertEqual(status, 0)
+                self.assertLess(seconds, 2)
+                self.assertFalse(is_running(pid))
+                self.assertEqual(self.stderr.read_text().splitlines()[-1],
+                                 "Launcher helper: dropped an activation that had not ended at the exit: "
+                                 "clipboard, row 0 (session 1, gen 1)")
+                self.assertEqual([event for event in helper.events if event["event"] == "effect"], [])
+
+    def test_clipboard_owner_outlives_a_normal_exit(self):
+        self.use_live_actions()
+        write_executable(self.root / "fake bin/wl-copy", SERVING_COPY)
+        clipboard_database(self.home / ".clipboard.sqlite", ["text"])
+        helper = self.start()
+        helper.open()
+        helper.query("clipboard")
+        self.assertEqual(helper.activate(0), CLOSE)
+        pid = self.noisy_pid()
+        helper.process.stdin.close()
+        self.assertEqual(helper.finish()[0], 0)
+        self.assertTrue(is_running(pid))
+        self.assertEqual(self.stderr.read_text(), "")
+
     def test_started_programs_outlive_a_normal_exit(self):
         self.use_live_actions()
         program = write_executable(self.root / "noisy-program", NOISY_PROGRAM)
@@ -878,6 +1115,16 @@ class PrivacyTests(QuietTestCase):
         self.assertLessEqual({trace, self.stderr, self.intents_file, self.state / "import.json",
                               self.cache / "exchange-rates.json"}, set(searched))
         self.assertEqual([path for path in searched if canary.encode() in path.read_bytes()], [])
+
+
+    def test_waiting_activation_keeps_no_clipboard_text_after_the_close(self):
+        text = "canary-7f3a"
+        clipboard_database(self.home / ".clipboard.sqlite", [text])
+        result = subprocess.run([sys.executable, "-B", "-c", QUEUED_CLIPBOARD, text.encode().hex()], cwd=PROJECT,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, "True 0\n"))
+        self.assertEqual(json.loads(result.stdout.splitlines()[-1])["effect"], "close")
+        self.assertEqual([intent["sha256"] for intent in self.intents()], [hashlib.sha256(text.encode()).hexdigest()])
 
 
 class TraceTests(QuietTestCase):
