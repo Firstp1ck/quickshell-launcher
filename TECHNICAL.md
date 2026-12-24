@@ -26,7 +26,7 @@ Running from a checkout needs these packages on your system:
 - Hyprland, or another Wayland compositor with layer-shell support.
 - Quickshell 0.3 with its `qs` command on Qt 6.9 or newer. Tested with 0.3.2 and Qt 6.12.
 - Python 3.12 or newer with PyGObject.
-- `fzf` 0.68.0 or newer for every search. An older version fails with `Fuzzy suggestions require fzf 0.68.0 or newer; found <version>`.
+- `fzf` 0.68.0 or newer for every fuzzy search: applications, files, clipboard entries, repositories and quick actions. Calculating, a conversion you type in full and the web search work without it. An older version fails with `Fuzzy suggestions require fzf 0.68.0 or newer; found <version>`.
 - `bash`, `util-linux` for `flock`, plus `readlink`, `dirname`, `timeout` and `sleep`.
 - JetBrainsMono Nerd Font is the interface font. It is optional from a checkout, and Qt falls back to another font if it is missing.
 
@@ -80,7 +80,7 @@ Calling `~/.local/bin/quickshell-launcher` avoids mounting the AppImage on every
 
 ### File search roots
 
-File search indexes your home directory by default. To search other directories, create `${XDG_CONFIG_HOME:-~/.config}/quickshell-launcher/search-roots` with one directory per line. The launcher ignores blank lines and lines starting with `#`, and expands leading `~` and environment variables. Each entry must resolve to an existing absolute directory.
+File search indexes your home directory by default. To search other directories, create `${XDG_CONFIG_HOME:-~/.config}/quickshell-launcher/search-roots` with one directory per line. The launcher ignores blank lines and lines starting with `#`, and expands leading `~` and environment variables. Each entry must resolve to an existing absolute directory. The file replaces the default, so list your home directory in it if you still want it searched.
 
 If `search-roots` does not exist in `quickshell-launcher/`, the launcher falls back to `${XDG_CONFIG_HOME:-~/.config}/wofi/search-roots`.
 
@@ -110,6 +110,8 @@ Opening the Repositories menu shows cached results right away while a fresh scan
 | `XDG_DATA_DIRS` | `/usr/local/share:/usr/share` | Application `.desktop` search paths. Flatpak export paths `~/.local/share/flatpak/exports/share` and `/var/lib/flatpak/exports/share` are added automatically when missing |
 | `XDG_RUNTIME_DIR` | Required by session | Holds the start/stop lock file and the AppImage runtime copy |
 
+The four `XDG_*_HOME` variables count only with an absolute path. With a relative one the launcher uses the default.
+
 Restart the launcher with `stop` and `start` after changing environment variables in your session.
 
 ## Optional integrations
@@ -117,7 +119,7 @@ Restart the launcher with `stop` and `start` after changing environment variable
 ### Quick actions
 
 > [!WARNING]
-> Shut down, restart and log out run on one press of Enter or one click without a confirmation prompt. The only pause is the 0.2-second hide delay and any delay inside your own power script.
+> Shut down, restart and log out run on one press of Enter or one click without a confirmation prompt. The action starts 0.2 seconds after the window is hidden, unless your own power script waits.
 
 The launcher looks up scripts under `${XDG_CONFIG_HOME:-~/.config}` and requires them to be executable. This repository does not include them, so provide your own scripts at those paths if you want those entries.
 
@@ -176,7 +178,7 @@ Downloading currency exchange rates is the launcher's only network request. It t
 1. `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/eur.json`
 2. `https://latest.currency-api.pages.dev/v1/currencies/eur.json`
 
-If both fail and a valid cache exists in `exchange-rates.json`, the launcher keeps using that cache and labels conversions as `offline cache`. If no cache exists, it falls back to the European Central Bank daily XML feed at `https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml`. Rates stay cached for one hour.
+If both fail and a valid cache exists in `exchange-rates.json`, the launcher keeps using that cache and labels conversions as `offline cache`. If no cache exists, it falls back to the European Central Bank daily XML feed at `https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml`. A complete download counts as fresh for one hour, and the launcher does not download again in that time. Older rates stay in the cache and still serve conversions when a later download fails.
 
 Web search does not make network requests from the launcher. It passes the DuckDuckGo URL to `xdg-open`.
 

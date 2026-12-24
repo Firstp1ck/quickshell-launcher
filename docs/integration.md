@@ -16,7 +16,7 @@ python3 -c 'from gi.repository import Gio'
 ~/quickshell-launcher/bin/quickshell-launcher status
 ```
 
-The first command prints one path per program, the second prints nothing, and the last prints `stopped`. The [technical reference](../TECHNICAL.md#requirements-by-feature) says which feature needs which program.
+The first command prints one path per program, the second prints nothing, and the last prints `stopped` and ends with status 1, because nothing runs yet. On Debian and Ubuntu `fd` is named `fdfind`, and the launcher accepts both. `qalc` and `wl-copy` are optional: without them the calculator and copying do not work. The [technical reference](../TECHNICAL.md#requirements-by-feature) says which feature needs which program.
 
 ## How the launcher behaves
 
@@ -49,7 +49,7 @@ The first command prints one path per program, the second prints nothing, and th
 
 4. Press Super + Alt + Space.
 
-The launcher opens on the monitor under the pointer, and the desktop behind it is dimmed. The first opening takes longer, because it starts the launcher.
+The launcher opens on the monitor under the pointer, and the desktop behind it is dimmed. The first opening after you added the lines takes longer, because it starts the launcher. After the next login Hyprland has started it already.
 
 [`hypr/launcher.lua`](../hypr/launcher.lua) sets up three things: the key binding, the dimming rule, and the start of the launcher at login. 70 seconds after login it also refreshes the currency rates and the file index. The login part does not run when the configuration is reloaded.
 
@@ -90,9 +90,10 @@ The checkout stays as committed, so an update of it does not meet a local change
 - Load the launcher with these lines instead of the ones under [Bind a key](#bind-a-key):
 
   ```lua
-  local launcher_home = os.getenv("HOME") .. "/.local"
-  QUICKSHELL_LAUNCHER = { repository = launcher_home }
-  local loaded, problem = pcall(dofile, launcher_home .. "/share/quickshell-launcher/app/usr/share/quickshell-launcher/hypr/launcher.lua")
+  local launcher_data = os.getenv("XDG_DATA_HOME") or ""
+  if launcher_data:sub(1, 1) ~= "/" then launcher_data = os.getenv("HOME") .. "/.local/share" end
+  QUICKSHELL_LAUNCHER = { repository = os.getenv("HOME") .. "/.local" }
+  local loaded, problem = pcall(dofile, launcher_data .. "/quickshell-launcher/app/usr/share/quickshell-launcher/hypr/launcher.lua")
   if not loaded then
       hl.notification.create({ text = "Quickshell launcher: " .. tostring(problem), timeout = 15000 })
   end
@@ -101,7 +102,7 @@ The checkout stays as committed, so an update of it does not meet a local change
   `repository` has to be set here. It makes Hyprland call the installed command, which sets up the bundled programs. For Super + Space, add `keys = "SUPER + SPACE"` to the same table.
 - The log of the running launcher is `qs log -p "$XDG_RUNTIME_DIR/quickshell-launcher-app/quickshell/launcher/shell.qml"`. This needs a `qs` on your computer, because the installed command does not show the log.
 
-If `XDG_DATA_HOME` is set, the Hyprland file is below that directory instead of `~/.local/share`. To remove the launcher, follow [Remove it](#remove-it) and then run `~/.local/bin/quickshell-launcher --uninstall`.
+The first two lines find the Hyprland file below `XDG_DATA_HOME`, where `--install` puts it when that variable holds an absolute path. The command is in `~/.local/bin` in both cases. To remove the launcher, follow [Remove it](#remove-it) and then run `~/.local/bin/quickshell-launcher --uninstall`.
 
 ## Remove it
 

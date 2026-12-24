@@ -2,9 +2,9 @@
 
 A keyboard-driven launcher for Hyprland. Start applications, find files, search clipboard entries and Git repositories, calculate, convert currencies and units, and run desktop and power actions from one search box.
 
-Application launch, file search, web search, calculator, and currency and unit conversions work out of the box with the AppImage. Quick actions appear only when their program or your own script exists on your system, and clipboard history reads an external clipboard tracker's database.
+With the AppImage you can start applications, search files, calculate and convert units without installing anything else. Web search needs `xdg-open`, and currency conversion needs a network connection for its first download of the rates. Quick actions appear only when their program or your own script exists on your system, and clipboard history reads an external clipboard tracker's database.
 
-The launcher was used from source on one Arch Linux desktop with Hyprland. The AppImage has been tested only in a clean Ubuntu 24.04 container and an isolated Hyprland session without a display, not on a real desktop yet.
+The launcher was used from source on one Arch Linux desktop with Hyprland. The AppImage has been tested only without a display: in a clean Ubuntu 24.04 container under Sway, and in an isolated Hyprland session. It has not been used on a real desktop yet.
 
 **[Quick start](#quick-start)** · [General usage](#general-usage) · [Hyprland setup](docs/integration.md) · [Technical reference](TECHNICAL.md) · [Development](DEVELOPMENT.md)
 
@@ -53,7 +53,7 @@ To bind a key in Hyprland, next to the launcher you use now or in its place, fol
 The empty window lists up to seven menus above your applications, ordered with the most recently used menus first. Typing on the main screen searches only applications. Press Enter or click to activate a row, Tab to complete, and Escape to go back or close.
 
 > [!WARNING]
-> Shut down, restart and log out run on one press of Enter or one click without a confirmation prompt. The only pause is the 0.2-second hide delay and any delay in your own power script.
+> Shut down, restart and log out run on one press of Enter or one click without a confirmation prompt. The action starts as soon as the window is hidden, unless your own power script waits.
 
 | Menu | What it does |
 | --- | --- |
@@ -69,7 +69,7 @@ The empty window lists up to seven menus above your applications, ordered with t
 
 ![File search results for the query rep showing matching files and directories](docs/images/files.png)
 
-Press Tab to complete a path, or list extra search directories in `~/.config/quickshell-launcher/search-roots`.
+Press Tab to complete a path. To search other directories, list them in `~/.config/quickshell-launcher/search-roots`. That list replaces the home directory, so include it there if you still want it searched.
 
 ### Convert currencies and units
 

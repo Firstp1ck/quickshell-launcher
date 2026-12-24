@@ -28,11 +28,11 @@ Every step is a command of `./dev.sh`. The script looks for `qmllint` and `qmlte
 
 | Command | What it does | What it needs |
 | --- | --- | --- |
-| `lint` | Checks the QML files, the shell scripts and the Python syntax | Both `qmllint` of Qt 6 and `shellcheck`. Skipped as a whole when either is missing |
+| `lint` | Checks the QML files, the two shell scripts `dev.sh` and `bin/quickshell-launcher`, and the Python syntax | Both `qmllint` of Qt 6 and `shellcheck`. Skipped as a whole when either is missing |
 | `test` | Runs all Python tests except the nested ones | `bash`, Python 3.12+ with PyGObject, `fzf` 0.68.0+ and `fd` or `fdfind`. Fails without them and never ends with status 77. Tests that need `qalc`, `lua`, `qs` or `/usr/share/applications/btop.desktop` skip individually when missing |
 | `qml-test` | Tests the interface without a window | `qmltestrunner` of Qt 6 |
 | `render <folder>` | Draws the interface in every state to PNG files | `qmltestrunner` of Qt 6 |
-| `nested-smoke` | Checks that the nested session itself works | The tools of the nested session |
+| `nested-smoke` | Checks that the nested session itself works | The tools of the nested session. Fails, and is not skipped, when `/dev/dri` has no render node |
 | `nested-live` | Tests the running launcher in nested sessions. `LAUNCHER_EVIDENCE=<folder>` saves their screenshots | The tools of the nested session, `fd` or `fdfind`, and `fzf` |
 | `check [--allow-skips]` | Runs `lint`, `test`, `qml-test`, `nested-smoke` and `nested-live`, stopping at the first failure | All of the above |
 | `bench` | Measures times and memory. Not part of `check` | `fd` or `fdfind`, `fzf`, `qalc`, and nested session tools for the window level. See [Benchmark](#benchmark) |
@@ -101,7 +101,7 @@ The AppImage has another path every time it is mounted, but Quickshell finds a r
 
 The harness generates its data with a fixed seed: 760,000 paths, 1,000 clipboard entries, 146 repositories and 176 applications. Your own files are not read, except that the Flatpak applications installed on the computer are listed as well. Actions are recorded and never run. Generated data and the default JSON report go below `TMPDIR`, except the generated repositories are created in a temporary folder inside the checkout so the repository scan does not skip `tmp`. All generated data is removed at the end, also after a failure, and only the JSON file with the results stays.
 
-A quick run takes about a minute and is good for checking that the harness works. Use full runs for comparisons.
+A quick run took about a minute on the computer the launcher was developed on and is good for checking that the harness works. Use full runs for comparisons.
 
 The helper level needs Python with PyGObject, `fd` or `fdfind`, `fzf` 0.68.0+ and `qalc`, and skips with status 77 when `fd`, `fzf` or `qalc` is missing. The window level needs the tools of the nested session too. Without them the helper is still measured, and the run ends with status 77.
 

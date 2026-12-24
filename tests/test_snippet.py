@@ -56,10 +56,10 @@ class SnippetTest(unittest.TestCase):
         write_executable(path / "bin/quickshell-launcher", RECORDER)
         return path
 
-    def play(self, configuration, *monitor, home=None):
+    def play(self, configuration, *monitor, home=None, **variables):
         file = write_text(self.root / "configuration.lua", configuration)
         done = subprocess.run([LUA, "-", file, *monitor], input=STAND_IN, capture_output=True, text=True, timeout=10,
-                              env={"PATH": "/usr/bin:/bin", "HOME": str(home or self.root)})
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(home or self.root), **variables})
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         return done.stdout.splitlines()
 
@@ -110,11 +110,16 @@ class SnippetTest(unittest.TestCase):
         # --install leaves the command in ~/.local/bin and this file deep below ~/.local/share. The copy of the
         # command beside the file must not run: only the installed one sets up the bundled programs.
         home = self.root / "home"
-        write_text(home / ".local/share/quickshell-launcher/app/usr/share/quickshell-launcher/hypr/launcher.lua", SNIPPET)
         write_executable(home / ".local/bin/quickshell-launcher", RECORDER)
-        lines = self.play(guide_block("launcher_home"), "DP-1", home=home)
-        self.assertEqual(self.called(lines), [["toggle", "DP-1"], ["start"], ["refresh-data"]])
-        self.assertIn(f"exec '{home}/.local/bin/quickshell-launcher' start", lines)
+        # --install uses XDG_DATA_HOME only when it is an absolute path.
+        for variables, data in (({}, home / ".local/share"), ({"XDG_DATA_HOME": "relative"}, home / ".local/share"),
+                                ({"XDG_DATA_HOME": str(self.root / "data")}, self.root / "data")):
+            with self.subTest(variables):
+                file = write_text(data / "quickshell-launcher/app/usr/share/quickshell-launcher/hypr/launcher.lua", SNIPPET)
+                lines = self.play(guide_block("launcher_data"), "DP-1", home=home, **variables)
+                self.assertEqual(self.called(lines), [["toggle", "DP-1"], ["start"], ["refresh-data"]])
+                self.assertIn(f"exec '{home}/.local/bin/quickshell-launcher' start", lines)
+                file.unlink()
 
     def test_a_file_loaded_by_a_relative_path_says_what_to_do(self):
         self.checkout(self.root / "home" / CHECKOUT)
