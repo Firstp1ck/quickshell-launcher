@@ -1,5 +1,5 @@
 {
-  "about": "An activation the helper turns down has no effect.",
+  "about": "Tab on a row without a completion has no effect.",
   "steps": [
     {"do": "show"},
     {"send": {"op": "open", "session": 1}},
@@ -22,14 +22,21 @@
       {"kind": "app", "title": "Iris Photos", "detail": "View and sort photos", "icon": "iris-photos"},
       {"kind": "app", "title": "Juniper Calendar", "detail": "Plan your days", "icon": "juniper-calendar"}
     ]}},
-    {"do": "text", "text": "fi"},
-    {"send": {"op": "query", "session": 1, "gen": 1, "mode": "main", "text": "fi"}},
+    {"do": "key", "key": "Down"},
+    {"do": "key", "key": "Return"},
+    {"send": {"op": "activate", "session": 1, "gen": 0, "row": 1, "key": "enter"}},
+    {"receive": {"event": "effect", "session": 1, "gen": 0, "effect": "mode", "mode": "web", "text": "", "placeholder": "Search the web…", "back": "← Back"}},
+    {"send": {"op": "query", "session": 1, "gen": 1, "mode": "web", "text": ""}},
     {"receive": {"event": "rows", "session": 1, "gen": 1, "rows": [
-      {"kind": "app", "title": "Harbor Files", "detail": "Manage files and folders", "icon": "harbor-files"},
-      {"kind": "app", "title": "Fern Paint", "detail": "Draw and edit pictures"}
+      {"kind": "message", "title": "Type a web search", "detail": "Opens DuckDuckGo in your default browser"}
     ]}},
-    {"do": "click", "row": 1},
-    {"send": {"op": "activate", "session": 1, "gen": 1, "row": 1, "key": "enter"}},
-    {"receive": {"event": "effect", "session": 1, "gen": 1, "effect": "none"}}
+    {"do": "text", "text": "garden"},
+    {"send": {"op": "query", "session": 1, "gen": 2, "mode": "web", "text": "garden"}},
+    {"receive": {"event": "rows", "session": 1, "gen": 2, "rows": [
+      {"kind": "web", "title": "Search the web: garden"}
+    ]}},
+    {"do": "key", "key": "Tab"},
+    {"send": {"op": "activate", "session": 1, "gen": 2, "row": 0, "key": "tab"}},
+    {"receive": {"event": "effect", "session": 1, "gen": 2, "effect": "none"}}
   ]
 }

@@ -34,10 +34,10 @@
     ]}},
     {"do": "helper-stopped"},
     {"do": "key", "key": "Return"},
+    {"receive": {"event": "ready", "protocol": 1}},
     {"do": "helper-started"},
     {"send": {"op": "open", "session": 1}},
     {"send": {"op": "query", "session": 1, "gen": 2, "mode": "files", "text": ""}},
-    {"receive": {"event": "ready", "protocol": 1}},
     {"receive": {"event": "rows", "session": 1, "gen": 0, "rows": [
       {"kind": "submenu", "title": "Find files and directories"},
       {"kind": "submenu", "title": "Search the web"},
