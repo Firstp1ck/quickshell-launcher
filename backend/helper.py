@@ -71,8 +71,8 @@ class EventStream:
                 while data:
                     data = data[os.write(self.descriptor, data):]
             except BrokenPipeError:
-                # QML is gone. The end of the requests follows and ends the helper; until
-                # then an accepted activation must still be carried out.
+                # QML is gone. The end of the requests follows and ends the helper; until then an
+                # accepted activation must still be carried out, except one that runs after its event.
                 return False
         return True
 
@@ -135,6 +135,7 @@ class Session:
         self.query = Cancellation(stopping)
         self.scan = Cancellation(stopping)
         self.scan_started = False
+        self.answered_index = index_signature()  # Of the file index the newest file rows came from.
 
     def cancel(self):
         self.query.set()
@@ -158,9 +159,10 @@ def file_signature(path):
 
 
 def index_signature():
-    # A build replaces this file last, so it also tells a finished build from one that has only
-    # replaced the index itself.
-    return file_signature(resolve_paths().file_index_roots)
+    # A build replaces the roots last. Until then a search may already read the new index, if the
+    # roots stayed the same, or still refuse it, so a change of either file can change the rows.
+    paths = resolve_paths()
+    return file_signature(paths.file_index), file_signature(paths.file_index_roots)
 
 
 def row_message(suggestion, tone=None):
@@ -187,7 +189,6 @@ class Helper:
         self.running = set()  # Kinds of background jobs.
         self.rates_announced = False
         self.signatures = {}
-        self.answered_index = None  # The signature of the file index the newest file rows came from.
         self.search = None
         self.workers = {name: Worker(name) for name in
                         ("query", "actions", "applications", "index", "rates", "scan")}
@@ -258,7 +259,6 @@ class Helper:
             self.search.rate_status = "cached"
             self.answer(session, 0, "main", "", session.query)
             self.reload_rates()
-            self.answered_index = index_signature()
             if self.cache_changed(resolve_paths().repo_cache):
                 self.search.repositories = engine.cached_repositories()
             self.start_job("applications", apps.list_applications, self.applications_listed)
@@ -313,7 +313,7 @@ class Helper:
         tone = None
         if mode == "files":
             # Before the search, so a build that ends during it is noticed as well.
-            self.answered_index = index_signature()
+            session.answered_index = index_signature()
         try:
             rows = self.search.suggestions(text, cancelled, mode) or [Suggestion("message", "No fuzzy matches")]
         except Exception as error:
@@ -327,34 +327,37 @@ class Helper:
     def run_activation(self, activation, suggestion, mode):
         if self.abandoned.is_set():
             return
+        ended = True  # Also if it fails, which the worker reports.
         try:
-            self.carry_out(activation.request, suggestion, mode)
+            ended = self.carry_out(activation.request, suggestion, mode)
         finally:
-            # Otherwise it stays listed, because the exit may already have kept back its effect.
-            if not self.abandoned.is_set():
+            # Otherwise it stays listed for the exit to name, which may also have kept back its effect.
+            if ended and not self.abandoned.is_set():
                 self.activations.remove(activation)
 
     def carry_out(self, request, suggestion, mode):
+        """Do what the row does; return False if a quick action was dropped."""
         def send_effect(decision):
             if self.abandoned.is_set():
-                return
+                return False
             fields = {name: getattr(decision, name) for name in protocol.EFFECTS[decision.effect]}
-            self.stream.send("effect", session=request["session"], gen=request["gen"],
-                             effect=decision.effect, **fields)
+            return self.stream.send("effect", session=request["session"], gen=request["gen"],
+                                    effect=decision.effect, **fields)
 
         if suggestion is None:
             send_effect(Decision("none"))
-            return
+            return True
         decision = engine.decide(suggestion, request["key"], mode)
         if decision.after_close:
-            send_effect(decision)
-            if self.abandoned.is_set():
-                return  # The write waited until the exit, which names this activation as dropped.
+            # The window may still be there if the event was not written. A write that waited until the
+            # exit comes too late as well.
+            if not send_effect(decision) or self.abandoned.is_set():
+                return False
             outcome = engine.carry_out(decision, self.actions)
             if outcome.effect == "error":
                 # The window, and with it the status line, is already gone.
                 self.actions.notify(outcome.message)
-            return
+            return True
         send_effect(engine.carry_out(decision, self.actions))
         if decision.refresh_rates:
             with self.lock:
@@ -362,6 +365,7 @@ class Helper:
                 self.send_status("Refreshing currency rates…")
                 # A download that already runs answers this request as well.
                 self.start_job("rates", lambda: engine.exchange_rates(force=True), self.rates_refreshed)
+        return True
 
     # Background jobs
 
@@ -427,7 +431,7 @@ class Helper:
     def index_refreshed(self, changed, error):
         if error:
             self.send_status(str(error), "error")
-        elif changed or index_signature() != self.answered_index:
+        elif changed or self.session and index_signature() != self.session.answered_index:
             # The second case: another process built it before this job looked, but after the rows were sent.
             self.stream.send("changed", modes=["files"])
 
