@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from difflib import get_close_matches
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -293,6 +294,7 @@ def read_rate_cache():
 
 
 def write_json(path, data):
+    resolve_paths().require_own_directory(path.parent)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
         temporary = Path(output.name)
@@ -313,11 +315,24 @@ def open_url(url):
     return urlopen(url, timeout=5)
 
 
+def download_time(data):
+    """Return when a rate cache was downloaded, or None when it holds no usable number."""
+    value = data.get("fetched_at")
+    if type(value) not in (int, float):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
 def exchange_rates(*, force=False):
     sources = data_sources()
     cached = read_rate_cache()
+    fetched_at = download_time(cached) if cached else None
     if (cached and CURRENCIES.issubset(cached["rates"]) and not force
-            and 0 <= time.time() - float(cached.get("fetched_at", 0)) < 3600):
+            and fetched_at is not None and 0 <= time.time() - fetched_at < 3600):
         return cached, "cached"
     data = None
     for url in sources.rate_urls:
@@ -428,6 +443,7 @@ def _idle_priority_prefix():
 
 
 def open_lock(path):
+    resolve_paths().require_own_directory(path.parent)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     return os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "r+")
 
@@ -472,7 +488,13 @@ def index_is_current():
 
 
 def index_needs_refresh():
-    return not index_is_current() or time.time() - resolve_paths().file_index.stat().st_mtime > 300
+    if not index_is_current():
+        return True
+    try:
+        age = time.time() - resolve_paths().file_index.stat().st_mtime
+    except OSError:
+        return True  # Removed since the check above.
+    return not 0 <= age <= 300
 
 
 def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
@@ -495,17 +517,28 @@ def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
             input_file.close()
     try:
         output_limit = 262144
-        if values is not None:
-            payload = b"\0".join(os.fsencode(value) for value in values) + b"\0"
-            output_limit = max(output_limit, len(payload))
-            process.stdin.write(payload)
-            process.stdin.close()
         buffer = bytearray()
         deadline = time.monotonic() + 3
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
+            if values is not None:
+                payload = b"\0".join(os.fsencode(value) for value in values) + b"\0"
+                output_limit = max(output_limit, len(payload))
+                unsent = memoryview(payload)
+                # A blocking write to a full pipe would ignore the cancellation and the deadline.
+                os.set_blocking(process.stdin.fileno(), False)
+                selector.register(process.stdin, selectors.EVENT_WRITE)
             while time.monotonic() < deadline and not cancelled.is_set():
-                if not selector.select(0.04):
+                ready = {key.fileobj for key, _ in selector.select(0.04)}
+                if process.stdin in ready:
+                    try:
+                        unsent = unsent[os.write(process.stdin.fileno(), unsent):]
+                    except BrokenPipeError:
+                        unsent = b""  # fzf ended early; its output tells what it found.
+                    if not unsent:
+                        selector.unregister(process.stdin)
+                        process.stdin.close()
+                if process.stdout not in ready:
                     continue
                 chunk = os.read(process.stdout.fileno(), 16384)
                 if not chunk:
@@ -725,16 +758,25 @@ def clipboard_text(identifier):
         database.close()
 
 
+def absolute_path_string(path):
+    return isinstance(path, str) and Path(path).is_absolute()
+
+
 def repository_path_allowed(path):
-    return isinstance(path, str) and Path(path).is_absolute() and not set(Path(path).parts).intersection(REPO_EXCLUDES)
+    return absolute_path_string(path) and not set(Path(path).parts).intersection(REPO_EXCLUDES)
+
+
+def read_repository_cache(path):
+    """Return the stored list unfiltered; raise ValueError when the file holds none."""
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict) or not isinstance(data.get("paths"), list):
+        raise ValueError("not a repository cache")
+    return data["paths"]
 
 
 def cached_repositories():
     try:
-        data = json.loads(resolve_paths().repo_cache.read_text())
-        if not isinstance(data, dict) or not isinstance(data.get("paths"), list):
-            return []
-        return [path for path in data["paths"] if repository_path_allowed(path)]
+        return [path for path in read_repository_cache(resolve_paths().repo_cache) if repository_path_allowed(path)]
     except (OSError, ValueError):
         return []
 

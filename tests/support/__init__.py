@@ -78,6 +78,9 @@ class LauncherTestCase(unittest.TestCase):
             "FAKE_CAPTURE": str(self.capture),
             "LAUNCHER_ACTIONS": f"record:{self.intents_file}",
             "LAUNCHER_OFFLINE": "1",
+            # Replaced as well, so that a test without the offline switch still cannot reach a real address.
+            "LAUNCHER_RATE_URLS": (self.root / "absent-rates.json").as_uri(),
+            "LAUNCHER_ECB_URL": (self.root / "absent-ecb.xml").as_uri(),
             "LAUNCHER_REPO_ROOT": str(self.root / "repos"),
         }
         patcher = mock.patch.dict(os.environ, environment, clear=True)
@@ -127,6 +130,12 @@ def write_text(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return path
+
+
+def directory_contents(*directories):
+    """Describe every file and directory below the given ones, to prove that nothing changed."""
+    return {str(path): (path.read_bytes() if path.is_file() else None, path.stat().st_mtime_ns, path.stat().st_mode)
+            for directory in directories for path in (directory, *sorted(directory.rglob("*")))}
 
 
 def desktop_entry(directory, name, *, title=None, extra="Exec=true\n"):

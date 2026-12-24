@@ -11,14 +11,17 @@ from backend.paths import resolve_paths
 def prepare_data_dirs():
     """Add the Flatpak export directories to XDG_DATA_DIRS when they are missing.
 
+    Empty and relative entries are invalid by the XDG specification, but GLib would
+    search them below the working directory, so they are dropped.
     GLib reads the variable once, at its first use, so this must run before that.
     """
-    current = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
-    present = {entry.rstrip("/") for entry in current.split(":")}
+    current = ([entry for entry in os.environ.get("XDG_DATA_DIRS", "").split(":") if os.path.isabs(entry)]
+               or ["/usr/local/share", "/usr/share"])
+    present = {entry.rstrip("/") for entry in current}
     flatpak = (str(resolve_paths().home / ".local/share/flatpak/exports/share"),
                "/var/lib/flatpak/exports/share")
     missing = [entry for entry in flatpak if entry not in present]
-    os.environ["XDG_DATA_DIRS"] = ":".join([*missing, current])
+    os.environ["XDG_DATA_DIRS"] = ":".join([*missing, *current])
 
 
 prepare_data_dirs()
@@ -65,6 +68,9 @@ def launch(app, context):
 
 def launch_application(app, context):
     if not app.get_boolean("Terminal"):
+        if app.get_boolean("DBusActivatable") and not app.get_executable():
+            # The message bus starts this program, so it cannot inherit the caller's descriptors.
+            return app.launch([], context)
         return launch(app, context)
 
     terminal = shlex.split(os.environ.get("TERMINAL") or "kitty")

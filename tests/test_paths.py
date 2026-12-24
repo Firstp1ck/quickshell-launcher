@@ -34,6 +34,21 @@ class PathsTests(LauncherTestCase):
                 self.assertEqual(paths.search_roots, self.home / ".config/quickshell-launcher/search-roots")
                 self.assertEqual(paths.desktop_recents, self.home / ".local/share/recently-used.xbel")
 
+    def test_directories_shared_with_wofi_are_recognised_through_links(self):
+        self.wofi_state.mkdir(parents=True)
+        paths = resolve_paths()
+        self.assertFalse(paths.shared_with_wofi(self.state))
+        self.assertFalse(paths.shared_with_wofi(self.cache))
+        self.assertTrue(paths.shared_with_wofi(self.wofi_state))
+        self.assertTrue(paths.shared_with_wofi(self.wofi_cache / "below"))
+        self.assertTrue(paths.shared_with_wofi(self.root / "state"))
+        self.state.symlink_to(self.wofi_state)
+        self.assertTrue(paths.shared_with_wofi(self.state))
+        self.assertFalse(paths.shared_with_wofi(self.cache))
+        paths.require_own_directory(self.cache)
+        with self.assertRaisesRegex(OSError, str(self.state)):
+            paths.require_own_directory(self.state)
+
     def test_locations_are_resolved_at_call_time_and_cannot_be_changed(self):
         before = resolve_paths()
         os.environ["HOME"] = "/somewhere/else"

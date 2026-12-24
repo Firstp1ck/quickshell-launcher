@@ -86,6 +86,27 @@ class ApplicationListTests(LauncherTestCase):
         self.assertEqual(run_python(show).stdout.strip(),
                          f"{flatpak}:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share")
 
+    def test_empty_and_relative_data_directories_are_ignored(self):
+        working = self.root / "working"
+        desktop_entry(working, "decoy")
+        desktop_entry(working / "rel", "decoy")
+        desktop_entry(self.system, "native")
+        flatpak = f"{self.home}/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share"
+        defaults = "/usr/local/share:/usr/share"
+        for value, kept in ((":", defaults), ("rel", defaults), (f"{self.system}:", str(self.system)),
+                            (f"rel:{self.system}:.", str(self.system))):
+            with self.subTest(value=value):
+                result = subprocess.run([sys.executable, "-B", "-c", LIST + "import os\n"
+                                         "print(os.environ['XDG_DATA_DIRS'])"], cwd=working, capture_output=True,
+                                        text=True, timeout=15, env={**os.environ, "XDG_DATA_DIRS": value,
+                                                                    "PYTHONPATH": str(PROJECT)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows, directories = result.stdout.splitlines()
+                names = {row[0] for row in json.loads(rows)}
+                self.assertNotIn("decoy.desktop", names)
+                self.assertEqual("native.desktop" in names, kept == str(self.system))
+                self.assertEqual(directories, f"{flatpak}:{kept}")
+
     def test_list_follows_installed_and_removed_entries_of_a_running_process(self):
         removed = desktop_entry(self.system, "removed")
         process = subprocess.Popen([sys.executable, "-B", "-c", """
@@ -183,6 +204,31 @@ class TerminalLaunchTests(LauncherTestCase):
     def test_terminal_entry_does_not_bypass_wrapper_via_dbus(self):
         self.entry(extra="DBusActivatable=true\n")
         self.assertEqual(self.launch()["program"], "kitty")
+
+    def chosen_launch(self):
+        """Return the arguments of Gio's launch(), or None when the entry was spawned instead."""
+        result = run_python("""
+import json, os
+from unittest import mock
+from backend.apps import Gio, launch_application
+app = Gio.DesktopAppInfo.new_from_filename(os.environ['DESKTOP_FILE'])
+with mock.patch.object(Gio.DesktopAppInfo, 'launch', return_value=True) as launch:
+    assert launch_application(app, None)
+print(json.dumps(launch.call_args and launch.call_args.args))
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_entry_without_a_command_is_activated_over_dbus(self):
+        # No session bus exists here, so only the choice of the way to start it is proven.
+        self.desktop.write_text("[Desktop Entry]\nType=Application\nName=Probe App\nDBusActivatable=true\n")
+        self.assertEqual(self.chosen_launch(), [[], None])
+
+    def test_activatable_entry_with_a_command_is_still_spawned(self):
+        self.entry(terminal=False, extra="DBusActivatable=true\n")
+        self.assertIsNone(self.chosen_launch())
+        self.assertEqual(wait_until(lambda: self.result.exists() and self.result.read_text()
+                                    and json.loads(self.result.read_text()))["program"], "probe-app")
 
     def test_blank_terminal_preference_reports_error(self):
         os.environ["TERMINAL"] = "   "

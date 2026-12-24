@@ -2,10 +2,22 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import os
 import sys
 
 from backend import engine, migrate
 from backend.actions import actions_from_environment
+
+
+def report(line):
+    """Print a line; once nobody reads the output any more, discard it and the rest."""
+    try:
+        print(line, flush=True)
+    except BrokenPipeError:
+        # The unwritten line stays buffered and is flushed again at exit, which must not fail either.
+        null = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
+        os.dup2(null, sys.stdout.fileno())
+        os.close(null)
 
 
 def refresh_data():
@@ -18,9 +30,9 @@ def refresh_data():
                 result = job.result()
                 if isinstance(result, tuple):
                     data, status = result
-                    print(f"Rates: {data.get('source', 'ECB')}, {data['date']}, {len(data['rates'])} currencies {status}")
+                    report(f"Rates: {data.get('source', 'ECB')}, {data['date']}, {len(data['rates'])} currencies {status}")
                 else:
-                    print("File index refreshed" if result else "File indexing already in progress")
+                    report("File index refreshed" if result else "File indexing already in progress")
             except Exception as error:
                 print(f"Launcher refresh: {error}", file=sys.stderr)
                 failed = True
@@ -37,9 +49,9 @@ def report_import_failures(results):
 def import_wofi():
     results, imported = migrate.import_from_wofi()
     if not imported:
-        print("Already imported; nothing changed. Recorded results:")
+        report("Already imported; nothing changed. Recorded results:")
     for name, result in results.items():
-        print(f"{name}: {result}")
+        report(f"{name}: {result}")
     return 1 if report_import_failures(results) else 0
 
 
@@ -62,7 +74,7 @@ def main(arguments=None):
             return import_wofi()
         try:
             report_import_failures(migrate.import_from_wofi()[0])
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except Exception as error:
             # Without the import the launcher only starts with fresh caches.
             print(f"Launcher import: {error}", file=sys.stderr)
         return refresh_data()
