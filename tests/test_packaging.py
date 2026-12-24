@@ -357,6 +357,19 @@ class InstallTest(BundleTestCase):
         done = self.install_with(problem)
         self.assertEqual((done.returncode, done.stdout.splitlines()[0]), (0, "1"), done.stderr)
 
+    def test_the_launcher_takes_the_lock_over_at_any_number(self):
+        path = self.runtime / "quickshell-launcher.lock"
+        for number in (4, 9, 10, 12):
+            with self.subTest(number):
+                script = f'exec {number}>"$1"; flock -n {number} || exit 3; QUICKSHELL_LAUNCHER_LOCK={number} exec "$2" "$3"'
+                for command in ("start", "stop"):
+                    done = subprocess.run(["bash", "-c", script, "-", path, self.bundle / "AppRun", command], cwd=self.root,
+                                          env=self.environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
+                    self.assertEqual((done.returncode, done.stderr), (0, ""), command)
+        # What is no open lock file is ignored.
+        for wrong in ("77", "1", "x"):
+            self.succeed("start", QUICKSHELL_LAUNCHER_LOCK=wrong)
+
     def test_the_installed_copy_stops_its_own_launcher(self):
         self.succeed("--install")
         self.succeed("start", program=self.command)

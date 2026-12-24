@@ -87,7 +87,7 @@ add_flatpak_directories() {
 lock() {
     local file=${XDG_RUNTIME_DIR:?is not set}/quickshell-launcher.lock
     if [[ -n $held && /proc/self/fd/$held -ef $file ]]; then
-        exec 9>&"$held" {held}>&-
+        ((held == 9)) || exec 9>&"$held" {held}>&-
     else
         exec 9>"$file"
     fi
