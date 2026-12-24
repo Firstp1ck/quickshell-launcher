@@ -111,26 +111,31 @@ def refuse_foreign_files():
 
 
 def control(app, command):
-    """Call the launcher of an unpacked or mounted AppImage and return its exit status and errors."""
-    # Not a pipe: the instance that `start` leaves behind could keep it open.
-    with tempfile.TemporaryFile("w+", errors="replace") as errors:
+    """Call the launcher of an unpacked or mounted AppImage and return its exit status, output and errors."""
+    # Not pipes: the instance that `start` leaves behind could keep them open.
+    with tempfile.TemporaryFile("w+", errors="replace") as output, tempfile.TemporaryFile("w+", errors="replace") as errors:
         try:
-            done = subprocess.run([str(app / "AppRun"), command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=errors, timeout=CONTROL_SECONDS)
+            done = subprocess.run([str(app / "AppRun"), command], stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
+                                  timeout=CONTROL_SECONDS)
         except subprocess.TimeoutExpired:
             raise InstallError(f"`{command}` of the launcher did not end within {CONTROL_SECONDS} s") from None
+        output.seek(0)
         errors.seek(0)
-        return done.returncode, errors.read().strip()
+        return done.returncode, output.read().strip(), errors.read().strip()
 
 
 def stop_running(bundle):
     """End a running launcher, whose files are about to go. Tell whether there was one."""
-    if "QUICKSHELL_LAUNCHER_SERVED" not in os.environ or control(bundle, "status")[0]:
+    if "QUICKSHELL_LAUNCHER_SERVED" not in os.environ:
         return False
-    status, errors = control(bundle, "stop")
-    if status:
+    # `status` also ends with 1 when an instance does not answer, and then prints no state.
+    stopped = control(bundle, "status")[1] == "stopped"
+    # Asked in any case, because an instance that still loads counts as stopped there.
+    status, _, errors = control(bundle, "stop")
+    # Where qs cannot run at all no instance runs either, and a failed try must stay removable.
+    if status and not (stopped and "qs was not found" in errors):
         raise InstallError(f"Nothing was changed, because the running launcher did not stop. {errors}")
-    return True
+    return not stopped
 
 
 def remove_folder(path):
@@ -199,7 +204,7 @@ def install(bundle):
         end_staging(app, staged)
     write_command(app)
     if restart:
-        status, errors = control(app, "start")
+        status, _, errors = control(app, "start")
         if status:
             raise InstallError(f"The launcher is installed, but it did not start again. {errors}")
     return restart

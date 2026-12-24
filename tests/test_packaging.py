@@ -331,6 +331,41 @@ class InstallTest(BundleTestCase):
         self.assertTrue((self.data / "app/old").exists())
         self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
 
+    def test_a_launcher_that_does_not_answer_is_ended_first(self):
+        self.succeed("--install")
+        self.succeed("start", program=self.command)
+        write_text(self.fake / "hang", "")
+        self.assertIn("started again", self.succeed("--install"))
+        write_text(self.fake / "hang", "")
+        self.succeed("--uninstall")
+        self.assertFalse((self.fake / "instance").exists())
+
+    def test_a_launcher_that_neither_answers_nor_stops_prevents_changes(self):
+        self.succeed("--install")
+        self.succeed("start", program=self.command)
+        write_text(self.data / "app/old", "")
+        for name in ("hang", "frozen"):
+            write_text(self.fake / name, "")
+        for option in ("--install", "--uninstall"):
+            with self.subTest(option):
+                status, _, errors = self.run_bundle(option)
+                self.assertEqual(status, 1)
+                self.assertIn("Nothing was changed", errors)
+                self.assertTrue((self.data / "app/old").exists() and self.command.exists())
+
+    def test_a_launcher_that_still_loads_is_ended_first(self):
+        self.succeed("--install")
+        self.succeed("start", program=self.command)
+        write_text(self.fake / "loading", "")
+        self.succeed("--uninstall")
+        self.assertFalse((self.fake / "loading").exists())
+
+    def test_an_installation_whose_qs_cannot_run_is_removable(self):
+        write_executable(self.bundle / "usr/bin/qs", "#!/bin/sh\nexit 127\n")
+        self.succeed("--install")
+        self.assertEqual(self.run_bundle("start", program=self.command)[0], 1)
+        self.succeed("--uninstall")
+        self.assertFalse(self.command.exists() or self.data.exists())
 
 
 class ReleaseFilesTest(unittest.TestCase):
