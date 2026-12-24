@@ -28,9 +28,38 @@ CHECKOUTS = {
     "linuxdeploy": ("linuxdeploy/linuxdeploy", "07333c6e942c7d71782b66be924c5d867f9dfdfc"),
     "type2-runtime": ("AppImage/type2-runtime", "fedfad51acc2860b2916a1eef32ba4a500ff31ef"),
 }
+# What the recipe of type2-runtime links into the runtime. The recipe itself pins only the first two. The others came
+# from the packages that Alpine 3.21 had when the pinned runtime was published on 2026-10-19; THIRD_PARTY.md tells how
+# they were identified. Look at them again whenever the runtime changes.
+RUNTIME_SOURCES = {
+    "fuse-3.15.0.tar.xz": ("https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz",
+                           "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0"),
+    "squashfuse-0.5.2.tar.gz": ("https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz",
+                                "db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3"),
+    "zstd-1.5.6.tar.gz": ("https://github.com/facebook/zstd/archive/v1.5.6.tar.gz",
+                          "30f35f71c1203369dc979ecde0400ffea93c27391bfd2ac5a9715d2173d92ff7"),
+    "zlib-1.3.2.tar.gz": ("https://distfiles.alpinelinux.org/distfiles/v3.21/zlib-1.3.2.tar.gz",
+                          "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"),
+    "mimalloc-2.1.7.tar.gz": ("https://github.com/microsoft/mimalloc/archive/v2.1.7/mimalloc-2.1.7.tar.gz",
+                              "0eed39319f139afde8515010ff59baf24de9e47ea316a315398e8027d198202d"),
+    "musl-1.2.5.tar.gz": ("https://distfiles.alpinelinux.org/distfiles/v3.21/musl-1.2.5.tar.gz",
+                          "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4"),
+    "gcc-14.2.0.tar.xz": ("https://distfiles.alpinelinux.org/distfiles/v3.21/gcc-14.2.0.tar.xz",
+                          "a7b39bc69cbf9e25826c5a60ab26477001f7c08d85cec04bc0e29cabed6f3cc9"),
+}
+RUNTIME_LIBRARIES = ["squashfuse", "squashfuse_ll", "zstd", "z", "fuse3", "mimalloc"]
+# The commits with Alpine's build instructions and patches for these packages.
+APORTS = "https://github.com/alpinelinux/aports.git"
+ALPINE_PACKAGES = {
+    "main/zstd": "5c2ddf18f193dafdd25ae7391d96c7e30766eecd",  # 1.5.6-r2
+    "main/zlib": "c973d294927355eac1d2a6e97d86e41fbab8ffda",  # 1.3.2-r1
+    "community/mimalloc2": "5a1a5dc3216a69e3cd66a57ee07cb5ef01b8be39",  # 2.1.7-r0
+    "main/musl": "8999cf56154b9bd09c995f293d8dfd3aa8001e3a",  # 1.2.5-r11
+    "main/gcc": "1a03a2a9c9e77f1a07d48b6f6805e72c8c63c03f",  # 14.2.0-r4
+}
 # Bundled programs that are no Ubuntu package.
 OWN_BUILDS = {"qs", "qalc", "fzf", "fd"}
-LICENSE_FILE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|authors", re.IGNORECASE)
+LICENSE_FILE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|authors|l?gpl-?\d", re.IGNORECASE)
 
 sources = work / "corresponding-sources"
 notices = app / "usr/share/licenses/quickshell-launcher"
@@ -117,6 +146,43 @@ def go_modules(folder):
                 raise RuntimeError(f"No license file in {name} {version}")
 
 
+def check_runtime_recipe(recipe):
+    """Fail when the runtime links something else than the sources above are for."""
+    linked = re.search(r"^LIBS\s*=(.*)$", (recipe / "src/runtime/Makefile").read_text(), re.MULTILINE)[1].split()
+    if linked != [f"-l{name}" for name in RUNTIME_LIBRARIES]:
+        raise RuntimeError(f"The AppImage runtime links other libraries now: {linked}")
+    pinned = re.findall(r"\b[0-9a-f]{64}\b", (recipe / "scripts/common/install-dependencies.sh").read_text())
+    known = {checksum for _, checksum in RUNTIME_SOURCES.values()}
+    if not pinned or not known.issuperset(pinned):
+        raise RuntimeError(f"The AppImage runtime is built from other sources now: {pinned}")
+
+
+def runtime_libraries(recipe):
+    """Fetch the sources of what is linked into the AppImage runtime, with Alpine's build instructions for them."""
+    check_runtime_recipe(recipe)
+    target = sources / "type2-runtime-libraries"
+    target.mkdir()
+    for name, (address, checksum) in RUNTIME_SOURCES.items():
+        archive = fetch(address, cache / "runtime-libraries" / name, checksum)
+        shutil.copy(archive, target)
+        # In one pass, because going back in a compressed archive starts it from the beginning.
+        with tarfile.open(archive) as tar:
+            texts = {info.name: tar.extractfile(info).read() for info in tar
+                     if info.isfile() and len(Path(info.name).parts) == 2 and LICENSE_FILE.match(Path(info.name).name)}
+        if not save_licenses(texts, texts.get, notices / "AppImage-runtime"):
+            raise RuntimeError(f"No license file in {name}")
+    aports = work / "aports"
+    shutil.rmtree(aports, ignore_errors=True)
+    subprocess.run(["git", "init", "--quiet", str(aports)], check=True)
+    subprocess.run(["git", "-C", str(aports), "remote", "add", "origin", APORTS], check=True)
+    for package, revision in ALPINE_PACKAGES.items():
+        subprocess.run(["git", "-C", str(aports), "fetch", "--quiet", "--depth=1", "--filter=blob:none", "origin", revision],
+                       check=True, timeout=600)
+        subprocess.run(["git", "-C", str(aports), "checkout", "--quiet", revision, "--", package], check=True, timeout=600)
+        shutil.copytree(aports / package, target / "aports" / package)
+        (target / "aports" / f"{Path(package).name}-revision.txt").write_text(revision + "\n")
+
+
 def package_of(pattern):
     """Return the installed package that has a file of this name; usrmerge adds lines about diversions."""
     found = subprocess.run(["dpkg-query", "-S", pattern], capture_output=True, text=True).stdout.splitlines()
@@ -196,6 +262,7 @@ def main():
     for name in ("LICENSE-APACHE", "LICENSE-MIT"):
         shutil.copy(folders["fd"] / name, notices / f"fd-{name}")
     shutil.copy(folders["type2-runtime"] / "LICENSE", notices / "AppImage-runtime-LICENSE")
+    runtime_libraries(folders["type2-runtime"])
     rust_crates(folders["fd"] / "Cargo.lock")
     go_modules(folders["fzf"])
     shutil.copy(fetch(GO, cache / "go-LICENSE", GO_SUM), notices / "Go-LICENSE")

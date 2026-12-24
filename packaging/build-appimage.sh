@@ -13,7 +13,9 @@ build_jobs=${BUILD_JOBS:-4}
 [[ $build_jobs =~ ^[1-4]$ ]] || { echo 'BUILD_JOBS must be between 1 and 4' >&2; exit 1; }
 step() { printf '\n== %s (%s s)\n' "$1" "$SECONDS"; }
 
-# Every version and checksum of what does not come from Ubuntu. collect-notices.py fetches the matching sources.
+# The versions of what does not come from Ubuntu, with checksums or commits. The programs of Qt are an exception: the
+# downloader is pinned, but it takes their checksums from the servers of Qt during the build. collect-notices.py fetches
+# the matching sources.
 # The interface needs 6.9 or newer, and this is the version it is tested with.
 qt_version=6.12.1
 qs_commit=4f508be500dea6e5732cc3d50382a0048b17e7b1 # v0.3.2
@@ -24,7 +26,8 @@ fzf_version=0.75.0
 fzf_sum=0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c
 fd_version=10.5.2
 fd_sum=985e24041e9ef6e9a38e9e088743405dde23d7220aa96740f091862167d9ff28
-# Both are rolling releases. A new upload fails the check here; take its checksum and, in collect-notices.py, its commit.
+# Both are rolling releases. A new upload fails the check here; take its checksum and, in collect-notices.py, its commit
+# and the libraries that are linked into the runtime.
 linuxdeploy_sum=36afdc02a991409fc418c110ecc23b1d0e89b792b437551d64a165c585efb0a1
 runtime_sum=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
 

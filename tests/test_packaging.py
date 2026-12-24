@@ -1,6 +1,9 @@
 """The parts of the AppImage that need no build: AppRun, serve.sh and install.py, in a bundle with a fake qs."""
 
 import fcntl
+import hashlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -8,8 +11,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 from backend.version import __version__
 from tests.support import PROJECT, desktop_entry, wait_until, write_executable, write_text
@@ -399,6 +404,64 @@ class InstallTest(BundleTestCase):
         self.assertEqual(self.run_bundle("start", program=self.command)[0], 1)
         self.succeed("--uninstall")
         self.assertFalse(self.command.exists() or self.data.exists())
+
+
+class RuntimeSourcesTest(unittest.TestCase):
+    """The sources of what is linked into the AppImage runtime, with a made-up library and a private aports."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="sources-test-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        folders = [self.root / name for name in ("app", "output", "work", "cache", "qt")]
+        spec = importlib.util.spec_from_file_location("collect_notices", PROJECT / "packaging/collect-notices.py")
+        self.collect = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "argv", ["collect-notices.py", *map(str, folders)]):
+            spec.loader.exec_module(self.collect)
+        self.collect.sources.mkdir(parents=True)
+
+        archive = self.root / "cache/runtime-libraries/libone-1.tar.gz"
+        archive.parent.mkdir(parents=True)
+        with tarfile.open(archive, "w:gz") as tar:
+            for name in ("libone-1/LICENSE", "libone-1/LGPL2.txt", "libone-1/one.c", "libone-1/tests/COPYING"):
+                tar.addfile(tarfile.TarInfo(name), io.BytesIO(b""))
+        self.checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.recipe = self.root / "recipe"
+        self.write_recipe("-lone", self.checksum)
+
+        aports = self.root / "aports"
+        write_text(aports / "main/one/APKBUILD", "pkgver=1\n")
+        write_text(aports / "main/one/fix.patch", "")
+        write_text(aports / "main/other/APKBUILD", "")
+        for command in (["init"], ["add", "."],
+                        ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                         "commit", "-m", "One"]):
+            subprocess.run(["git", "-C", aports, *command], check=True, capture_output=True, timeout=10)
+        revision = subprocess.check_output(["git", "-C", aports, "rev-parse", "HEAD"], text=True, timeout=10).strip()
+        for name, value in (("APORTS", f"file://{aports}"), ("ALPINE_PACKAGES", {"main/one": revision}),
+                            ("RUNTIME_LIBRARIES", ["one"]),
+                            ("RUNTIME_SOURCES", {archive.name: ("https://example.invalid/", self.checksum)})):
+            setattr(self.collect, name, value)
+
+    def write_recipe(self, libraries, checksum):
+        write_text(self.recipe / "src/runtime/Makefile", f"CC = clang\nLIBS          = {libraries}\n")
+        write_text(self.recipe / "scripts/common/install-dependencies.sh", f'echo "{checksum}  one.tar.gz" | sha256sum -c -\n')
+
+    def test_sources_build_instructions_and_licenses_are_saved(self):
+        self.collect.runtime_libraries(self.recipe)
+
+        def files(folder):
+            return {str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file()}
+        self.assertEqual(files(self.collect.sources / "type2-runtime-libraries"),
+                         {"libone-1.tar.gz", "aports/main/one/APKBUILD", "aports/main/one/fix.patch", "aports/one-revision.txt"})
+        self.assertEqual(files(self.collect.notices / "AppImage-runtime"), {"libone-1/LICENSE", "libone-1/LGPL2.txt"})
+
+    def test_a_runtime_with_other_parts_stops_the_build(self):
+        for libraries, checksum in (("-lone -ltwo", self.checksum), ("-lone", "0" * 64), ("-lone", "")):
+            with self.subTest(libraries, checksum=checksum):
+                self.write_recipe(libraries, checksum)
+                with self.assertRaisesRegex(RuntimeError, "The AppImage runtime"):
+                    self.collect.runtime_libraries(self.recipe)
 
 
 class ReleaseFilesTest(unittest.TestCase):
