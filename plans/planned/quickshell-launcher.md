@@ -215,6 +215,20 @@ Deviations from the `implement` skill, with reasons: no push and no pull request
 
 Reviewer: the user asked for GPT Sol and corrected the orchestrator on 2026-12-24, after it had used GPT Astra for the backend (three finished reviews below) and started Astra and Claude Fable on two more. Those two were cancelled without a result. The findings of the finished Astra reviews were each checked against the code and fixed, so the fixes stay; Sol now reviews the whole backend at `013cd92` afresh, with the Astra record as claims to verify, and reviews the interface and lifecycle. Every later review is Sol's.
 
+### Backend, round 1: GPT Sol, high, on `013cd92`
+
+Verdict: acceptable after fixes, confidence 98/100. Sol rechecked the earlier fixes by switching each off in a scratch copy and running its test: H1 and H3–H10 resolved, H2 partly (see S1), B1–B7 resolved. 47 focused tests and 15 such checks ran. Seven new findings; the fixes wait until wave 4 is merged, because both touch the helper.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| S1 | The end of input is not noticed while the helper still starts (reproduced with a held import lock: still running after 2.2 s). | Accepted: the input is read from the very start. |
+| S2 | An activation that is still being carried out when the two-second exit limit ends is lost without a word (reproduced with a full event pipe, and with a held history lock). | Partly accepted. The limit stays, and a quick action must not run before the window was told to close, so such an activation is still dropped; the helper now says so on standard error, and the protocol states it. |
+| S3 | An index finished by another process between a file query and the helper's own first check is not announced; the list keeps "Building file suggestions…" until the next key. | Accepted: the helper compares the index file with what it saw at the opening. Reach is small (the reviewer had to pause the worker). |
+| S4 | Replacing the launcher's cache directory by a link to the old launcher's during the import lets the cleanup remove a `*.import` file there. | Rejected: it needs someone swapping directories during a one-time import of a fraction of a second, and the only file at risk is one with a name the old launcher never creates. Pinning every step to directory descriptors is a rewrite with more risk than this. |
+| S5 | A `wl-copy` that hangs can outlive the helper, which exits before the copy's three-second limit. | Accepted: the running copy is ended at shutdown. |
+| S6 | A test of the application list reads a pipe without a time limit. | Accepted. |
+| S7 | An activation waiting in the queue keeps the clipboard preview after the window closed. | Accepted: the queue holds the entry's number, not its preview. |
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.
