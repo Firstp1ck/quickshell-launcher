@@ -232,12 +232,15 @@ class QueryTests(QuietTestCase):
         helper.open()
         helper.send_query("main", "slow")
         child = self.wait_held("fzf", "slow")
+        # The engine ends a search by itself after three seconds; a cancellation has to be faster.
+        begin = time.monotonic()
         self.assertEqual(helper.query("main", "zebra")[0]["title"], "Zebra Probe")
         self.assertFalse(is_running(child))
+        self.assertLess(time.monotonic() - begin, 1)
         helper.send_query("main", "slow")
         child = self.wait_held("fzf", "slow", count=2)
         helper.close()
-        wait_until(lambda: not is_running(child), message="closing did not end the search")
+        wait_until(lambda: not is_running(child), timeout=1, message="closing did not end the search")
         helper.open()
         helper.query("web", "fence")
         answered = [(event["session"], event["gen"]) for event in helper.events if event["event"] == "rows"]
@@ -357,6 +360,10 @@ class ActivationTests(QuietTestCase):
         def digest(text):
             return {"action": "copy", "argv": ["wl-copy", "--type", "text/plain"], "length": len(text.encode()),
                     "sha256": hashlib.sha256(text.encode()).hexdigest()}
+        history = self.state / "path-history.json"
+
+        def recorded():
+            return len(self.intents()), history.read_text() if history.exists() else None
         cases = (
             ("main", "zebra", "Zebra Probe", {"action": "start-application", "id": "probe.desktop"}),
             ("calculator", "6*10", None, digest("60")),
@@ -373,11 +380,12 @@ class ActivationTests(QuietTestCase):
             with self.subTest(mode=mode, text=text):
                 helper.query(mode, text)
                 expected = {"effect": "text", "text": completion or text}
+                before = recorded()
                 self.assertEqual(helper.activate(0, "tab"), NONE if mode in ("clipboard", "web") else expected)
-                count = len(self.intents())
+                self.assertEqual(recorded(), before)
                 self.assertEqual(helper.activate(0), CLOSE)
-                self.assertEqual((len(self.intents()), self.intent()), (count + 1, intent))
-        self.assertEqual(set(json.loads((self.state / "path-history.json").read_text())),
+                self.assertEqual((len(self.intents()), self.intent()), (before[0] + 1, intent))
+        self.assertEqual(set(json.loads(history.read_text())),
                          {str(self.report), str(directory)})
 
     def test_repository(self):
@@ -544,6 +552,8 @@ class RateTests(QuietTestCase):
         helper.fence()
         os.close(self.held_download())
         helper.wait(event="changed", modes=RATE_MODES)
+        # Both jobs report under one lock, so the index event follows any status of the rates.
+        self.wait_held("fd", "index")
         self.release("index")
         helper.wait(event="changed", modes=["files"])
         helper.fence()
