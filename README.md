@@ -89,5 +89,7 @@ Clipboard text is held only while the launcher is open, and it is never written 
 - A click outside the window does not close it.
 - The launcher stays in memory while it is closed. `stop` ends it.
 - A file whose name is not valid UTF-8 can be found but not opened.
+- A quick action starts only once the window is hidden. If the window does not close within two seconds, the action is not run and a notification says so.
+- If you open the launcher again right after choosing a screenshot or the color picker, it is on screen when that action starts.
 
 To work on the launcher, see [DEVELOPMENT.md](DEVELOPMENT.md).

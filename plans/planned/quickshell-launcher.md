@@ -2,6 +2,14 @@
 
 Status: executing. Orchestrator: Claude Fable 5.2. Created 2026-12-24.
 
+## State
+
+2026-12-24: every step of this plan has run and the final check passed (row 55). The plan stays in `plans/planned/` until the user has answered what is open:
+
+- The exploratory GUI review ended INCOMPLETE: three fresh rounds, six failures, all repaired and rechecked, but no fresh round after the last repair. A fourth round needs the user's word.
+- The final review ended "not acceptable yet" over one point that the orchestrator declined (a launcher reopened within 0.2 s of a quick action); see the review record.
+- The decisions below, and the questions of the reviewers that the review record lists as answered without a change.
+
 ## Problem and result
 
 Super + Space opens a launcher whose frontend is GTK styled through Wofi CSS. It does not look like Waybar, Quickshell Music or Quickshell Calendar, and it pays a full process start on every press.
@@ -87,7 +95,7 @@ Manual checks left for the user after opting in: dimming and focus over a fullsc
 
 ## Requirements and acceptance ledger
 
-State: `open`, `built`, `verified`, `limited` (a named part has no automated or live proof). Evidence names the tests that hold the row: engine = `tests/test_engine.py`, helper = `tests/test_helper.py`, migrate = `tests/test_migrate.py`, actions = `tests/test_actions.py`, apps = `tests/test_apps.py`, QML = `tests/qml`, live = `tests/nested/test_live.py`, wrapper = `tests/test_wrapper.py`, cli = `tests/test_cli.py`. They passed on the merged tree at `41eb8e0` (289 unit tests, 171 offscreen interface tests, three live runs) and run again in the final `./dev.sh check`.
+State: `open`, `built`, `verified`, `limited` (a named part has no automated or live proof). Evidence names the tests that hold the row: engine = `tests/test_engine.py`, helper = `tests/test_helper.py`, migrate = `tests/test_migrate.py`, actions = `tests/test_actions.py`, apps = `tests/test_apps.py`, QML = `tests/qml`, live = `tests/nested/test_live.py`, wrapper = `tests/test_wrapper.py`, cli = `tests/test_cli.py`. They passed in the final `./dev.sh check`, run in a fresh clone of `902acd5`: 341 Python tests, 180 offscreen interface tests, 2 smoke tests and 28 live tests.
 
 ### Parity
 
@@ -152,8 +160,8 @@ State: `open`, `built`, `verified`, `limited` (a named part has no automated or 
 | 52 | The nested live session starts, drives and stops without touching the user's desktop and leaves no process behind. | 0 | `tests.nested.test_smoke` (2 tests) at `fe9003b`, re-run by the orchestrator; no `kwin_wayland --virtual` process and no session directory afterwards. The isolation check refuses to start when `/dev/input`, `/dev/uinput`, the system bus, X11 sockets or a foreign runtime directory are visible. | verified |
 | 53 | Trace points and a benchmark harness time the cold start and the warm toggle to the first rows on screen, and key to rendered rows per mode, repeatably, on generated data of real size. | 4 | `bench/`, `./dev.sh bench` and `bench compare`; `tests/test_bench.py`; helper: `test_points_leave_nothing_without_a_trace`. Two full runs each on `5396ea3` and on `dce73f6` without a marked difference within a pair (see the measured performance phase in the review record). Painting is measured in the software-rendered nested session, not on the real GPU. | verified |
 | 54 | The opt-in and the rollback are documented step by step, with a ready Hyprland snippet; no step was applied to `~/.dotfiles` by this work. | 4 | `docs/integration.md`, `hypr/launcher.lua`; `tests/test_snippet.py` loads the snippet in Lua with a stand-in for `hl` (three cases). By design no step ran on the real desktop: opting in and going back are the user's manual check. | limited |
-| 55 | `./dev.sh check` runs lint, backend tests, QML tests and the nested smoke test from a fresh clone. | 3, 4 | | open |
-| 56 | `README.md` and `DEVELOPMENT.md` describe use, layout, tests and known limits; `docs/gui-workflows.md` holds the workflow catalog. | 4, review | | open |
+| 55 | `./dev.sh check` runs lint, backend tests, QML tests and the nested smoke test from a fresh clone. | 3, 4 | Run by the orchestrator in a fresh clone of `902acd5` (`/mnt/SSD_NVME_4TB/Development/quickshell-launcher-fresh-clone`, removed afterwards): lint, 341 Python tests, 180 interface tests, 2 smoke tests and 28 live tests, `check: passed`, no step skipped. A clone below a folder named `tmp` fails the repository tests, because the repository search skips such folders. | verified |
+| 56 | `README.md` and `DEVELOPMENT.md` describe use, layout, tests and known limits; `docs/gui-workflows.md` holds the workflow catalog. | 4, review | Read by the orchestrator against the final tree; the catalog holds 51 workflows, 48 of them tested. The README's limits name the rule for quick actions and a launcher reopened right after one; a `wl-copy` whose start hangs at the exit is described only in the code. | verified |
 
 ## Edge cases
 
