@@ -83,7 +83,7 @@ File search indexes your home directory by default. To search other directories,
 
 If `search-roots` does not exist in `quickshell-launcher/`, the launcher falls back to `${XDG_CONFIG_HOME:-~/.config}/wofi/search-roots`.
 
-The file index skips `.git`, `.cache`, `node_modules`, `.venv` and `Trash`. When you open the launcher, the helper rebuilds the index in the background if it is older than five minutes or if the configured search roots changed.
+The file index skips `.git`, `.cache`, `node_modules`, `.venv`, `Trash` and the files of the installed AppImage. When you open the launcher, the helper rebuilds the index in the background if it is older than five minutes or if the configured search roots changed.
 
 ### Repository search
 

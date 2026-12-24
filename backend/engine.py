@@ -557,7 +557,10 @@ def refresh_file_index(cancelled=None):
         args = [*_idle_priority_prefix(), fd, "--hidden", "--no-ignore", "--absolute-path",
                 "--color", "never", "--print0", "--type", "f", "--type", "d", "--type", "l",
                 "--exclude", ".git", "--exclude", ".cache", "--exclude", "node_modules",
-                "--exclude", ".venv", "--exclude", "Trash", "--", ".", *roots]
+                "--exclude", ".venv", "--exclude", "Trash",
+                # The copies that packaging/install.py makes. Their random names would match by chance.
+                "--exclude", "**/quickshell-launcher/app-????????", "--exclude", "**/quickshell-launcher/gone-????????",
+                "--", ".", *roots]
         with tempfile.NamedTemporaryFile(dir=paths.cache, delete=False) as output:
             temporary = Path(output.name)
             try:

@@ -243,6 +243,8 @@ class Smoke:
 
     def files_and_quick_actions(self):
         assert "File index refreshed" in self.run(self.command, "refresh-data", status=1)  # 1: offline, no rates.
+        index = (self.home / ".cache/quickshell-launcher/files.index").read_bytes().split(b"\0")
+        assert os.fsencode(self.document) in index and not [path for path in index if b"/quickshell-launcher/app-" in path]
         self.run(self.command, "open")
         self.shows("main")
         self.open_menu("files")
