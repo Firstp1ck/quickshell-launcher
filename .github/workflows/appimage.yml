@@ -49,6 +49,8 @@ jobs:
           name: quickshell-launcher-x86_64
           path: build/dist/*
           if-no-files-found: error
+          # "Re-run all jobs" builds the same commit again in the same run, which has this name already.
+          overwrite: true
           retention-days: 14
           compression-level: 0
   publish:
