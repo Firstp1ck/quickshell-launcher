@@ -473,6 +473,17 @@ TestCase {
         stage.click(1)
         compare(ops(), ["activate"])
     }
+    function test_click_after_a_completion_by_keyboard() {
+        start()
+        enter("calculator")
+        tryCompare(app, "clicksIgnored", false)
+        keyClick(Qt.Key_Tab)
+        effect("text", {text: "6*10"})
+        rows(paths)
+        stage.sent = []
+        stage.click(1)
+        compare(stage.sent, [{op: "activate", session: 1, gen: app.generation, row: 1, key: "enter"}])
+    }
     function test_only_typing_pauses() {
         start()
         keyClick(Qt.Key_Return)
@@ -515,6 +526,30 @@ TestCase {
         keySequence(StandardKey.Paste)
         compare([field().text, field().cursorPosition, app.text], [data.text, data.cursor, data.text])
         compare(stage.sent.map(each => each.text), [data.text]) // asked once, never with a line break
+        keySequence(StandardKey.Undo)
+        compare([field().text, app.text], ["ab", "ab"])
+        keySequence(StandardKey.Redo)
+        compare([field().text, app.text], [data.text, data.text])
+    }
+    function test_a_paste_that_fills_the_field_keeps_the_words_apart_data() {
+        // Qt cuts the pasted text at the limit. The field held "ab", with the cursor between the two letters.
+        return [{tag: "one break", pasted: "b\nc", limit: 5, text: "ab cb", cursor: 4},
+                {tag: "cut", pasted: "1\n2\n345", limit: 6, text: "a1 2 b", cursor: 5},
+                {tag: "several in a row", pasted: "1\r\n2", limit: 6, text: "a1 2b", cursor: 4}]
+    }
+    function test_a_paste_that_fills_the_field_keeps_the_words_apart(data) {
+        start()
+        field().maximumLength = data.limit
+        field().text = "ab"
+        rows(paths)
+        field().cursorPosition = 1
+        stage.sent = []
+        source.text = data.pasted
+        source.selectAll()
+        source.copy()
+        keySequence(StandardKey.Paste)
+        compare([field().text, field().cursorPosition, app.text], [data.text, data.cursor, data.text])
+        compare(stage.sent.map(each => each.text), [data.text])
         keySequence(StandardKey.Undo)
         compare([field().text, app.text], ["ab", "ab"])
         keySequence(StandardKey.Redo)
@@ -718,6 +753,31 @@ TestCase {
         effect("close", {gen: left})
         compare(stage.closings, 1)
     }
+    function test_a_close_that_nobody_waits_for_closes_nothing() {
+        start()
+        effect("close") // without any activation
+        enter("files")
+        const left = app.generation
+        effect("close", {gen: left - 1})
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Escape)
+        rows(paths)
+        effect("close", {gen: left + 1}) // of the mode that was gone back to
+        effect("none", {gen: left})
+        effect("close", {gen: left}) // its activation has had its effect
+        compare(stage.closings, 0)
+    }
+    function test_a_left_activation_is_forgotten_with_its_session() {
+        start()
+        enter("files")
+        const left = app.generation
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Escape)
+        app.show()
+        rows(paths)
+        effect("close", {gen: left})
+        compare(stage.closings, 0)
+    }
     function test_effect_of_another_session() {
         start()
         keyClick(Qt.Key_Return)
@@ -809,7 +869,9 @@ TestCase {
                 {tag: "a new row above", before: [a, b, c], down: 1, after: [d, a, b, c], selected: 2},
                 {tag: "it is gone", before: [a, b, c, d], down: 2, after: [a, b, d], selected: 0},
                 {tag: "another detail", before: [app1, app2], down: 1, after: [app2, app1], selected: 0},
-                {tag: "the second of two alike", before: [twin, a, twin], down: 2, after: [b, twin, a, twin], selected: 3}]
+                {tag: "the second of two alike", before: [twin, a, twin], down: 2, after: [b, twin, a, twin], selected: 3},
+                {tag: "the second of two alike is gone", before: [a, twin, twin], down: 2, after: [a, twin], selected: 0},
+                {tag: "the first of two alike, with one left", before: [a, twin, twin], down: 1, after: [a, twin], selected: 1}]
     }
     function test_changed_follows_the_selected_row(data) {
         start(data.before)

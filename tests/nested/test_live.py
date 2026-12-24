@@ -236,9 +236,11 @@ class LiveTestCase(unittest.TestCase):
         except ValueError:
             return None
 
-    def settle(self, mode, text="", *, after=-1, rows=None):
-        """Wait until the answer to exactly this mode and text is on screen; return its number of rows.
+    def settle(self, mode, text="", *, session=0, after=-1, rows=None):
+        """Wait until the answer to exactly this mode and text is on screen and the window has the keyboard.
 
+        Returns the number of rows.
+        `session` is the earliest opening that may answer.
         `after` is a generation that must have passed, for a question that repeats an earlier one.
         `rows` is a number to wait for, for an answer that a background job completes.
         """
@@ -246,7 +248,8 @@ class LiveTestCase(unittest.TestCase):
 
         def shown():
             now = self.snapshot()
-            return (now and (now["mode"], now["text"]) == wanted and not now["waiting"] and now["gen"] > after
+            return (now and (now["mode"], now["text"]) == wanted and not now["waiting"] and now["focused"]
+                    and now["session"] >= session and now["gen"] > after
                     and rows in (None, now["rows"]) and self.reached("painted", now["session"], now["gen"]) and now)
         now = self.wait(shown, f"no answer on screen for {mode}, {text!r}, after generation {after}")
         self.mode, self.generation = mode, now["gen"]
@@ -266,17 +269,8 @@ class LiveTestCase(unittest.TestCase):
         self.opening = len(self.trace())
         self.launcher(*(command or ("toggle",)))
         self.wait(self.layers, "no window appeared")
-
-        def shown():
-            now = self.snapshot()
-            # Rows from the copy of the main menu get no `painted`, and a helper that starts only now misses `visible`.
-            return (now and now["session"] > (before["session"] if before else 0) and not now["waiting"]
-                    and (self.reached("visible", now["session"]) or self.reached("painted", now["session"], now["gen"]))
-                    and now)
-        now = self.wait(shown, "the main menu is not on screen")
-        self.wait_focus()
-        self.mode, self.generation = "main", now["gen"]
-        return now["rows"]
+        # The copy of the main menu can be on screen earlier (`visible`), but the rows of the helper always follow it.
+        return self.settle("main", session=before["session"] + 1 if before else 1)
 
     def type(self, text, whole=None):
         """Type into the field; `whole` is what it holds afterwards, if that is more than `text`."""
@@ -526,11 +520,15 @@ class UseTest(LiveTestCase):
         self.environment["LAUNCHER_REPO_ROOT"] = str(root)
         return root
 
+    @staticmethod
+    def only(name):
+        """Return a query for this file alone: the search also looks at the random name of the session directory."""
+        return name + "$"  # In fzf the end of the path, without gaps.
+
     def test_files(self):
         self.open_launcher()
         self.enter_menu("files")
-        # With the folder, because "budget" alone also matches some random names of the session directory.
-        self.assertEqual(self.type("sub/budget"), 1)
+        self.assertEqual(self.type(self.only("budget.txt")), 1)
         self.evidence("files")
         self.session.press("Return")
         self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "sub/budget.txt")])
@@ -556,9 +554,10 @@ class UseTest(LiveTestCase):
         self.addCleanup(hold.unlink, missing_ok=True)
         self.environment["FAKE_CAPTURE"] = str(capture)
 
+        report = self.only("report.txt")
         everything = self.open_launcher()
         self.enter_menu("files")
-        self.assertEqual(self.type("report"), 1)
+        self.assertEqual(self.type(report), 1)
         self.evidence("files-building")
         on_message = [(self.snapshot()["session"], self.generation)]
         self.session.press("Return")  # On the message, which cannot be selected.
@@ -571,12 +570,12 @@ class UseTest(LiveTestCase):
         self.session.press("ctrl+a", "Delete")
         self.assertEqual(self.settle("main"), everything)
         self.enter_menu("files")
-        self.assertEqual(self.type("report"), 1)
+        self.assertEqual(self.type(report), 1)
         on_message.append((self.snapshot()["session"], self.generation))
         self.session.press("Return")
         # The next answer proves that Return was handled.
         self.session.press("BackSpace")
-        self.type("t", "report")
+        self.type(report[-1], report)
         self.assertGreater(self.generation, on_message[1][1])
         self.assertEqual([line for line in self.requests("activate")
                           if (line["session"], line["gen"]) in on_message], [])
@@ -584,7 +583,7 @@ class UseTest(LiveTestCase):
         self.assertEqual(activations, 2)  # The menu, twice.
 
         hold.unlink()
-        self.assertEqual(self.settle("files", "report", after=self.generation), 1)  # Without a key.
+        self.assertEqual(self.settle("files", report, after=self.generation), 1)  # Without a key.
         self.assertEqual(self.snapshot()["selected"], 0)
         self.evidence("files-after-building")
         self.session.press("Return")
@@ -597,7 +596,18 @@ class UseTest(LiveTestCase):
         self.type("color")
         self.evidence("quick-actions")
         self.session.press("Return")
-        accepted, command = self.wait_intents(2)
+        listed = 0  # The start of the last question for which the compositor still had the window.
+
+        def gone():
+            nonlocal listed
+            begin = time.monotonic_ns()
+            if self.layers():
+                listed = begin
+                return False
+            return len(self.intents()) >= 2
+        self.wait(gone, "the window or the command is missing")
+        accepted, command = self.intents()
+        self.assertLess(listed, command["ts"], "the compositor still showed the window when the command ran")
         hidden = [line["ts"] for line in self.trace() if line.get("point") == "hidden"]
         self.assertTrue(hidden and hidden[0] < command["ts"], f"the command of {command['ts']} ran before {hidden}")
         self.wait_closed()
@@ -632,19 +642,17 @@ class UseTest(LiveTestCase):
 
 class HelperLossTest(LiveTestCase):
     def one_new_helper(self, old, timeout=8):
-        """Wait for the next helper and see that there never are two; return the seconds it took."""
-        begin = time.monotonic()
-
+        """Wait for the next helper and see that there never are two."""
         def replaced():
             found = self.helpers()
             self.assertLessEqual(len(found), 1)
             return found and found != old
         self.wait(replaced, "no new helper", timeout)
-        return time.monotonic() - begin
 
     def kill_helper(self):
         old = self.helpers()
         self.assertEqual(len(old), 1)
+        self.killed = time.monotonic_ns()
         self.session.run(["kill", "-KILL", *old], check=True)
         return old
 
@@ -655,7 +663,11 @@ class HelperLossTest(LiveTestCase):
         old = self.kill_helper()
         self.wait_status("Search stopped. Restarting…")
         self.evidence("helper-stopped")
-        self.assertTrue(2 < self.one_new_helper(old) < 5)
+        self.one_new_helper(old)
+        # By the clock of the helper, so that a slow look at the window counts neither way.
+        ready = self.wait(lambda: [line["ts"] for line in self.trace()
+                                   if line.get("event") == "ready" and line["ts"] > self.killed], "no helper is ready")
+        self.assertTrue(2 < (ready[0] - self.killed) / 1e9 < 5, (self.killed, ready))
         # Asks again by itself, then answers the next key.
         self.settle("main", "Zzgam", after=before)
         self.wait_status(HINT)
@@ -684,13 +696,13 @@ class HelperLossTest(LiveTestCase):
 
     def test_lines_that_are_no_objects_are_dropped(self):
         python = shutil.which("python3")
-        self.replace_python(f"printf '%s\\n' null 12345 '[]' '[x'\nexec {python} \"$@\"")
+        self.replace_python(f"printf '%s\\n' null -12.5 '[]' '[x'\nexec {python} \"$@\"")
         self.open_launcher()
         self.assertEqual(self.type("Qxalpha"), 1)
         log = self.log()
         for length in (4, 5, 2):
             self.assertIn(f"dropped a line of {length} characters that is not a JSON object", log)
-        self.assertNotIn("12345", log)
+        self.assertNotIn("-12.5", log)  # With characters that no random name in the log has.
         self.assertNotIn("TypeError", log)
 
     def test_a_helper_that_cannot_start(self):

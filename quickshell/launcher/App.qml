@@ -38,7 +38,8 @@ Rectangle {
     property bool slow: false // the wait is long enough to mention
     property bool repeating: false // the wait is only for the same query on changed data
     property bool opened: false // the helper got `open` for this session
-    property var activation: null // {gen, mode, text} of an activation without its effect
+    property var activation: null // {gen, mode, text, clicked} of an activation without its effect
+    property var abandoned: [] // generations of this session whose activation was left by going back, without its effect
 
     property string mode: "main"
     property string text: ""
@@ -123,6 +124,7 @@ Rectangle {
 
     function reset() {
         stack = []
+        abandoned = []
         clickGuard.stop()
         enter({mode: "main", text: "", placeholder: mainPlaceholder, back: ""})
         field.forgetEdits()
@@ -142,9 +144,12 @@ Rectangle {
         case "effect":
             if (!shown || message.session !== session) break
             if (activation?.gen === message.gen) apply(message)
-            // The action of a mode that was left has started all the same. It needs the keyboard and the screen that the
-            // window holds: a quick action runs right after this message and can take a screenshot.
-            else if (message.effect === "close") closeRequested()
+            else if (abandoned.includes(message.gen)) {
+                abandoned = abandoned.filter(each => each !== message.gen)
+                // The action of a mode that was left has started all the same. It needs the keyboard and the screen that
+                // the window holds: a quick action runs right after this message and can take a screenshot.
+                if (message.effect === "close") closeRequested()
+            }
             break
         case "status":
             notice = message.text ? {text: message.text, tone: message.tone} : null
@@ -162,6 +167,7 @@ Rectangle {
     function apply(effect) {
         // An answer to an earlier input must not replace what the user typed since.
         const current = activation.mode === mode && activation.text === text
+        const clicked = activation.clicked
         activation = null
         if (effect.effect === "close") closeRequested()
         else if (effect.effect === "error") notice = {text: effect.message, tone: "error"}
@@ -172,7 +178,7 @@ Rectangle {
             query(true)
         } else if (effect.effect === "text" && current) {
             replaceText(effect.text)
-            clickGuard.restart()
+            if (clicked) clickGuard.restart()
             query(true)
         }
     }
@@ -181,7 +187,9 @@ Rectangle {
         if (mode === "main") { closeRequested(); return }
         const earlier = stack[stack.length - 1]
         stack = stack.slice(0, -1)
-        activation = null // what it still answers belongs to the mode that is left
+        // What it still answers belongs to the mode that is left.
+        if (activation) abandoned = abandoned.concat(activation.gen)
+        activation = null
         enter(earlier)
         clickGuard.restart()
         query(true)
@@ -240,16 +248,16 @@ Rectangle {
         send({op: "open", session: session})
     }
 
-    function activate(index, key) {
+    function activate(index, key, clicked = false) {
         const row = rows[index]
         if (!shown || !helperRunning || waiting || activation || !row || row.kind === "message") return
-        activation = {gen: generation, mode: mode, text: text}
+        activation = {gen: generation, mode: mode, text: text, clicked: clicked}
         send({op: "activate", session: session, gen: generation, row: index, key: key})
     }
 
     // The second click of a double-click must not hit a row of the list that the first one brought.
     function click(index) {
-        if (!clickGuard.running) activate(index, "enter")
+        if (!clickGuard.running) activate(index, "enter", true)
     }
 
     function startWaiting() {
