@@ -203,7 +203,7 @@ Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps it
 ## Review and later phases
 
 1. Before implementation, Neon reads this plan and the engine for edge cases; accepted ones join the ledger.
-2. Review units, two rounds at most each: backend (1a + 1b) by GPT Astra, high; interface and lifecycle (2 + 3) by Claude Fable, high. Neon searches the same diffs for edge cases.
+2. Review units, two rounds at most each, all by GPT Sol, high: backend (1a + 1b) and interface with lifecycle (2 + 3). Neon searches the same diffs for edge cases. (Until 2026-12-24 the orchestrator had assigned GPT Astra and Claude Fable here; the user asked for Sol as the only reviewer.)
 3. `review-extended` by GPT Sol in the nested session with recorded actions: normal use, keyboard, mistakes and recovery, workflow catalog, bounded repair loop (fixes by Opus, recheck by the finder).
 4. `performance-boost` by Neon on the stabilised tree: reproducible baseline and final numbers for cold and warm workflows, unchanged outputs, only changes the numbers justify.
 5. Fresh Sol review of the final candidate: benchmark evidence, behavior, regressions.
@@ -212,6 +212,8 @@ Decided during wave 1a, both in favour of today's behavior: `sin(pi/2)` keeps it
 Deviations from the `implement` skill, with reasons: no push and no pull request (local repository without a remote; needs separate authorization); the GUI breaker step is replaced by the `review-extended` run the user asked for; the final whole-change review is the Sol review the user asked for.
 
 ## Review record
+
+Reviewer: the user asked for GPT Sol and corrected the orchestrator on 2026-12-24, after it had used GPT Astra for the backend (three finished reviews below) and started Astra and Claude Fable on two more. Those two were cancelled without a result. The findings of the finished Astra reviews were each checked against the code and fixed, so the fixes stay; Sol now reviews the whole backend at `013cd92` afresh, with the Astra record as claims to verify, and reviews the interface and lifecycle. Every later review is Sol's.
 
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
