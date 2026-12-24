@@ -1,0 +1,185 @@
+"""Isolation and data builders shared by the backend tests."""
+
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+from xml.sax.saxutils import quoteattr
+
+
+PROJECT = Path(__file__).resolve().parents[2]
+FAKE_PROGRAM = f"""#!{sys.executable} -B
+import json, os, sys, time
+stdin = sys.stdin.buffer.read()
+capture = os.environ['FAKE_CAPTURE']
+name = f"{{time.monotonic_ns()}}-{{os.getpid()}}"
+data = {{'program': os.path.basename(sys.argv[0]), 'path': sys.argv[0], 'args': sys.argv[1:], 'cwd': os.getcwd(),
+        'stdin': stdin.decode('latin-1'), 'time': time.monotonic_ns(), 'own_session': os.getsid(0) == os.getpid(),
+        'fds': {{fd: os.readlink(f'/proc/self/fd/{{fd}}') for fd in ('0', '1', '2')}}}}
+with open(os.path.join(capture, '.' + name), 'w') as output:
+    json.dump(data, output)
+os.rename(os.path.join(capture, '.' + name), os.path.join(capture, name))
+"""
+STUBBORN_PROGRAM = f"""#!{sys.executable} -B
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(os.environ['FAKE_CAPTURE'] + '/.pid', 'w') as output:
+    output.write(str(os.getpid()))
+os.rename(os.environ['FAKE_CAPTURE'] + '/.pid', os.environ['FAKE_CAPTURE'] + '/pid')
+time.sleep(30)
+"""
+
+
+def wait_until(probe, timeout=5, message="condition was not met in time"):
+    """Return the first true result of probe, or fail at the deadline."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := probe():
+            return result
+        time.sleep(0.01)
+    raise AssertionError(message)
+
+
+class LauncherTestCase(unittest.TestCase):
+    """Runs every test in a private home with recorded actions and no way to the desktop."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="launcher-test-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.home = self.root / "home"
+        self.config = self.root / "config"
+        self.cache = self.root / "cache/quickshell-launcher"
+        self.state = self.root / "state/quickshell-launcher"
+        self.data = self.root / "data"
+        self.wofi_cache = self.root / "cache/wofi"
+        self.wofi_state = self.root / "state/wofi"
+        self.intents_file = self.root / "intents.jsonl"
+        self.capture = self.root / "capture"
+        for path in (self.home, self.config, self.data, self.capture, self.root / "repos"):
+            path.mkdir()
+        # Built from nothing: the session bus, Wayland, X11 and Hyprland variables stay out.
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin"),
+            "LC_ALL": "C.UTF-8",
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.config),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_DATA_HOME": str(self.data),
+            "XDG_RUNTIME_DIR": str(self.root),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "FAKE_CAPTURE": str(self.capture),
+            "LAUNCHER_ACTIONS": f"record:{self.intents_file}",
+            "LAUNCHER_OFFLINE": "1",
+            "LAUNCHER_REPO_ROOT": str(self.root / "repos"),
+        }
+        patcher = mock.patch.dict(os.environ, environment, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def intents(self):
+        if not self.intents_file.exists():
+            return []
+        return [json.loads(line) for line in self.intents_file.read_text().splitlines()]
+
+    def fake_programs(self, *names, script=FAKE_PROGRAM):
+        """Put fakes first on PATH; they write what they were started with to self.capture."""
+        directory = self.root / "fake bin"
+        directory.mkdir(exist_ok=True)
+        for name in names:
+            write_executable(directory / name, script)
+        os.environ["PATH"] = f"{directory}:{os.environ['PATH']}"
+        return directory
+
+    def use_live_actions(self, *names):
+        """Allow the live adapter, with nothing but the named fakes on PATH."""
+        os.environ["PATH"] = str(self.fake_programs(*names))
+        del os.environ["LAUNCHER_ACTIONS"]
+
+    def captured(self, count=1):
+        def programs():
+            files = sorted(path for path in self.capture.iterdir() if path.name[0].isdigit())
+            return files if len(files) >= count else None
+        return [json.loads(path.read_text()) for path in
+                wait_until(programs, message=f"{count} fake program(s) did not run")]
+
+    def run_backend(self, *arguments, **options):
+        """Run python3 -m backend.cli in a process of its own."""
+        return subprocess.run([sys.executable, "-B", "-m", "backend.cli", *arguments], cwd=PROJECT,
+                              capture_output=True, text=True, timeout=30, **options)
+
+
+def write_executable(path, script=FAKE_PROGRAM):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(script)
+    path.chmod(0o755)
+    return path
+
+
+def write_text(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def desktop_entry(directory, name, *, title=None, extra="Exec=true\n"):
+    return write_text(Path(directory) / "applications" / f"{name}.desktop",
+                      f"[Desktop Entry]\nType=Application\nName={title or name}\n{extra}")
+
+
+def clipboard_database(path, contents, *, wal=False):
+    """Create the tracker's database; ids count from 1 in the given order."""
+    database = sqlite3.connect(path)
+    if wal:
+        database.execute("PRAGMA journal_mode=WAL")
+    database.execute("CREATE TABLE c (id INTEGER PRIMARY KEY AUTOINCREMENT, contents TEXT)")
+    database.executemany("INSERT INTO c (contents) VALUES (?)", [(item,) for item in contents])
+    database.commit()
+    database.close()
+    return path
+
+
+def rate_values(codes):
+    """One euro buys 0.95 CHF, 1.10 USD, 0.80 GBP and 2 of every other currency."""
+    known = {"EUR": "1", "CHF": "0.95", "USD": "1.10", "GBP": "0.80"}
+    return {code: known.get(code, "2") for code in codes}
+
+
+def rate_cache(codes, **changes):
+    return {"date": "2026-01-02", "fetched_at": time.time(), "source": "Currency API",
+            "rates": rate_values(codes), **changes}
+
+
+def rate_source(path, codes):
+    """Write a Currency API answer and return its file: URL."""
+    return write_text(path, json.dumps({"date": "2026-01-02", "eur": {
+        code.lower(): float(value) for code, value in rate_values(codes).items()}})).as_uri()
+
+
+def ecb_source(path):
+    return write_text(path, """<?xml version="1.0" encoding="UTF-8"?>
+<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01"
+ xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-05">
+<Cube currency="USD" rate="1.2"/><Cube currency="CHF" rate="0.9"/></Cube></Cube></gesmes:Envelope>
+""").as_uri()
+
+
+def file_index(directory, paths, roots):
+    """Write an index and the roots it was built for."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "files.index").write_bytes(b"".join(os.fsencode(str(path)) + b"\0" for path in paths))
+    (directory / "files-roots.json").write_text(json.dumps([str(root) for root in roots]))
+
+
+def recent_files(path, entries):
+    """Write a recently-used.xbel from (uri, ISO time) pairs."""
+    bookmarks = "".join(f"<bookmark href={quoteattr(uri)} added={quoteattr(stamp)} modified={quoteattr(stamp)} "
+                        f"visited={quoteattr(stamp)}/>" for uri, stamp in entries)
+    return write_text(path, f'<?xml version="1.0" encoding="UTF-8"?><xbel version="1.0">{bookmarks}</xbel>')

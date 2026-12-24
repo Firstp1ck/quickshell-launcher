@@ -1,0 +1,717 @@
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from unittest import mock
+
+from backend import engine
+from backend.actions import RecordingActions, actions_from_environment
+from backend.engine import SearchEngine, Suggestion, carry_out, decide
+from tests.support import (PROJECT, STUBBORN_PROGRAM, LauncherTestCase, clipboard_database, ecb_source,
+                           file_index, rate_cache, rate_source, recent_files, wait_until, write_text)
+
+
+MENUS = {"files", "web", "conversions", "calculator", "clipboard", "repos", "quick-actions"}
+POPULAR = ["CHF", "EUR", "USD", "GBP", "JPY", "CAD", "AUD", "CNY", "INR",
+           "AED", "SAR", "TWD", "KRW", "VND", "RUB", "SGD"]
+
+
+class EngineTestCase(LauncherTestCase):
+    def store_rates(self, codes=engine.CURRENCIES, **changes):
+        write_text(self.cache / "exchange-rates.json", json.dumps(rate_cache(codes, **changes)))
+
+    def rows(self, mode, text="", search=None):
+        return (search or SearchEngine()).suggestions(text, mode=mode)
+
+    def values(self, mode, text=""):
+        return [row.value for row in self.rows(mode, text)]
+
+    def only(self, mode, text):
+        row, = self.rows(mode, text)
+        return row
+
+
+class MainMenuTests(EngineTestCase):
+    applications = [("fc.desktop", "Firewall Configuration", "Ports", ""), ("z.desktop", "zebra", "", ""),
+                    ("camp.desktop", "Campfire", "Chat about fire", "camp"), ("ff.desktop", "Firefox", "Browser", "firefox"),
+                    ("a.desktop", "Älpler", "fire in the description only", ""), ("b.desktop", "beta", "", "")]
+
+    def setUp(self):
+        super().setUp()
+        self.search = SearchEngine(self.applications)
+
+    def test_seven_menus_come_before_the_sorted_applications(self):
+        rows = self.rows("main", "", self.search)
+        self.assertEqual({row.value for row in rows[:7]}, MENUS)
+        self.assertEqual([row.kind for row in rows], ["submenu"] * 7 + ["app"] * 6)
+        self.assertEqual([row.title for row in rows[7:]],
+                         ["beta", "Campfire", "Firefox", "Firewall Configuration", "zebra", "Älpler"])
+        self.assertEqual(rows[9], Suggestion("app", "Firefox", "Browser", "ff.desktop", "Firefox", "firefox"))
+
+    def test_typing_filters_applications_by_name_in_fzf_order(self):
+        # Equal matches at a word start rank by length, a match inside a word ranks below both.
+        self.assertEqual([row.title for row in self.rows("main", "fire", self.search)],
+                         ["Firefox", "Firewall Configuration", "Campfire"])
+        self.assertEqual(self.rows("main", "calc", self.search), [])
+
+    def test_only_spaces_show_all_applications_without_menus(self):
+        rows = self.rows("main", "  ", self.search)
+        self.assertEqual([row.kind for row in rows], ["app"] * 6)
+
+    def test_replacing_the_applications(self):
+        self.search.set_applications([("new.desktop", "New", "", "")])
+        self.assertEqual([row.title for row in self.rows("main", " ", self.search)], ["New"])
+
+
+class MenuOrderTests(EngineTestCase):
+    def test_last_used_menu_comes_first_also_for_a_new_engine(self):
+        for mode in ("web", "clipboard", "files"):
+            engine.record_submenu_use(mode)
+        self.assertEqual([row.value for row in self.rows("main")[:3]], ["files", "clipboard", "web"])
+
+    def test_category_use_counts_for_its_parent(self):
+        engine.record_submenu_use("web")
+        engine.record_submenu_use("convert:time")
+        self.assertEqual(self.rows("main")[0].value, "conversions")
+        self.assertEqual(self.rows("conversions")[0].value, "convert:time")
+        engine.record_submenu_use("quick:audio")
+        self.assertEqual([row.value for row in self.rows("main")[:3]], ["quick-actions", "conversions", "web"])
+        self.assertEqual(self.rows("quick-actions")[0].value, "quick:audio")
+
+    def test_history_files_are_private(self):
+        engine.record_submenu_use("web")
+        engine.record_path_use("/etc/hosts")
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+        for name in ("submenu-usage.json", "path-history.json", "history.lock"):
+            self.assertEqual((self.state / name).stat().st_mode & 0o777, 0o600, name)
+
+    def test_damaged_history_counts_as_empty(self):
+        write_text(self.state / "submenu-usage.json", "{broken")
+        self.assertEqual({row.value for row in self.rows("main")}, MENUS)
+        engine.record_submenu_use("web")
+        self.assertEqual(self.rows("main")[0].value, "web")
+
+    def test_processes_updating_the_path_history_lose_no_entry(self):
+        code = """
+import sys
+from backend.engine import record_path_use
+sys.stdin.readline()
+for number in range(40):
+    record_path_use(f"/{sys.argv[1]}/{number}")
+"""
+        processes = [subprocess.Popen([sys.executable, "-B", "-c", code, name], cwd=PROJECT, text=True,
+                                      stdin=subprocess.PIPE, stderr=subprocess.PIPE) for name in "ab"]
+        for process in processes:
+            process.stdin.write("go\n")
+            process.stdin.flush()
+        for process in processes:
+            _, errors = process.communicate(timeout=20)
+            self.assertEqual((process.returncode, errors), (0, ""))
+        self.assertEqual(set(json.loads((self.state / "path-history.json").read_text())),
+                         {f"/{name}/{number}" for name in "ab" for number in range(40)})
+
+    def test_history_lock_has_a_deadline(self):
+        lock = self.state / "history.lock"
+        with engine.exclusive_lock(lock, 1), self.assertRaisesRegex(TimeoutError, "history.lock"):
+            with engine.exclusive_lock(lock, 0.05):
+                self.fail("two holders of one lock")
+
+
+class FileTests(EngineTestCase):
+    def touch(self, name):
+        return write_text(self.home / name, "")
+
+    def test_index_covers_hidden_paths_and_leaves_out_the_excluded_ones(self):
+        kept = [self.touch(name) for name in ("Documents/report.txt", ".config/tool/.hidden")]
+        for name in (".git/HEAD", ".cache/x", "app/node_modules/x", "app/.venv/x", ".local/share/Trash/x"):
+            self.touch(name)
+        self.assertTrue(engine.refresh_file_index())
+        paths = {os.fsdecode(path).rstrip("/") for path in (self.cache / "files.index").read_bytes().split(b"\0") if path}
+        self.assertEqual(paths, {str(path) for path in (
+            self.home / "Documents", kept[0], self.home / ".config", self.home / ".config/tool", kept[1],
+            self.home / "app", self.home / ".local", self.home / ".local/share")})
+
+    def test_search_returns_at_most_twenty_matches(self):
+        file_index(self.cache, [self.home / f"report-{number}" for number in range(30)] + ["/zebra"], [self.home])
+        rows = self.rows("files", "report")
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(len(set(rows)), 20)
+        self.assertEqual({row.kind for row in rows}, {"path"})
+        self.assertEqual([row.value for row in self.rows("files", "zbra")], ["/zebra"])
+
+    def test_titles_name_files_and_directories(self):
+        report = self.touch("Documents/report.pdf")
+        file_index(self.cache, [report, f"{report.parent}/"], [self.home])
+        rows = {row.title: row for row in self.rows("files", "Documents")}
+        self.assertEqual(set(rows), {"File: report.pdf", "Directory: Documents"})
+        row = rows["File: report.pdf"]
+        self.assertEqual((row.detail, row.value, row.completion), (str(report),) * 3)
+
+    def test_roots_come_from_the_own_file_then_wofi_then_home(self):
+        first, second = self.root / "first", self.root / "second dir"
+        first.mkdir()
+        second.mkdir()
+        self.assertEqual(engine.search_roots(), [str(self.home)])
+        write_text(self.config / "wofi/search-roots", f"# comment\n\n{first}\n~\n")
+        self.assertEqual(engine.search_roots(), [str(first), str(self.home)])
+        os.environ["SECOND"] = str(second)
+        write_text(self.config / "quickshell-launcher/search-roots", "$SECOND\n")
+        self.assertEqual(engine.search_roots(), [str(second)])
+
+    def test_unusable_roots_name_the_problem_and_the_file(self):
+        roots = write_text(self.config / "wofi/search-roots", f"{self.root}/missing\n")
+        with self.assertRaisesRegex(ValueError, f"Invalid search root: {self.root}/missing"):
+            engine.search_roots()
+        roots.write_text("# nothing\n")
+        with self.assertRaisesRegex(ValueError, f"No directories configured in {roots}"):
+            engine.search_roots()
+        own = write_text(self.config / "quickshell-launcher/search-roots", "")
+        with self.assertRaisesRegex(ValueError, f"No directories configured in {own}"):
+            engine.search_roots()
+
+    def test_recent_paths_merge_both_sources_newest_first(self):
+        old, both, new = (self.touch(name) for name in ("old", "both ü.txt", "new"))
+        stamp = int(datetime(2026, 1, 3, tzinfo=timezone.utc).timestamp() * 1e9)
+        write_text(self.state / "path-history.json", json.dumps(
+            {str(both): stamp - 5 * 10**15, str(new): stamp + 1, str(self.home / "deleted"): stamp + 2}))
+        recent_files(self.data / "recently-used.xbel", [
+            (old.as_uri(), "2026-01-01T00:00:00Z"), (both.as_uri(), "2026-01-02T00:00:00Z"),
+            ((self.home / "gone").as_uri(), "2026-01-04T00:00:00Z"), ("https://example.org/", "2026-01-05T00:00:00Z")])
+        self.assertEqual(engine.recent_paths(), [str(new), str(both), str(old)])
+
+    def test_recent_paths_stop_at_one_hundred(self):
+        paths = [self.touch(f"many/{number:03}") for number in range(130)]
+        recent_files(self.data / "recently-used.xbel",
+                     [(path.as_uri(), f"2026-01-01T00:{index // 60:02}:{index % 60:02}Z") for index, path in enumerate(paths)])
+        self.assertEqual(engine.recent_paths(), [str(path) for path in reversed(paths[30:])])
+
+    def test_missing_index_lists_recent_paths_before_the_building_message(self):
+        report = self.touch("report")
+        engine.record_path_use(report)
+        self.assertEqual([row.title for row in self.rows("files")], ["File: report", "Building file suggestions…"])
+        self.assertEqual([row.title for row in self.rows("files", "rep")], ["Building file suggestions…"])
+
+    def test_index_for_other_roots_counts_as_building(self):
+        file_index(self.cache, [self.touch("report")], [self.home])
+        self.assertEqual([row.title for row in self.rows("files", "rep")], ["File: report"])
+        self.assertEqual([row.title for row in self.rows("files")], ["Type a fuzzy file or directory name"])
+        write_text(self.config / "quickshell-launcher/search-roots", str(self.data))
+        self.assertEqual([row.title for row in self.rows("files", "rep")], ["Building file suggestions…"])
+
+    def test_index_is_refreshed_after_five_minutes_or_for_other_roots(self):
+        self.assertTrue(engine.index_needs_refresh())
+        file_index(self.cache, [], [self.home])
+        self.assertFalse(engine.index_needs_refresh())
+        index = self.cache / "files.index"
+        os.utime(index, (time.time() - 290,) * 2)
+        self.assertFalse(engine.index_needs_refresh())
+        os.utime(index, (time.time() - 310,) * 2)
+        self.assertTrue(engine.index_needs_refresh())
+        file_index(self.cache, [], ["/elsewhere"])
+        self.assertTrue(engine.index_needs_refresh())
+
+    def test_second_index_build_does_not_wait_for_the_first(self):
+        with engine.open_lock(self.cache / "files.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIs(engine.refresh_file_index(), False)
+
+
+class WebTests(EngineTestCase):
+    def test_query_and_hint(self):
+        row = self.only("web", " a & b ")
+        self.assertEqual((row.kind, row.title, row.value), ("web", "Search the web: a & b", "a & b"))
+        self.assertEqual((self.only("web", " ").kind, self.only("web", " ").title), ("message", "Type a web search"))
+
+
+class CalculatorTests(EngineTestCase):
+    def test_results(self):
+        for expression, value in (("6*10", "60"), ("2^10", "1024"), ("sqrt(81)", "9"),
+                                  ("(6+4)/2", "5"), ("=6*10", "60"), (" = 6*10 ", "60"), ("50%", "0.5"),
+                                  ("2*π", "6.28318530718"), ("tau", "6.28318530718"), ("e", "2.71828182846")):
+            with self.subTest(expression=expression):
+                row = self.only("calculator", expression)
+                self.assertEqual((row.kind, row.title, row.value, row.completion),
+                                 ("copy", f"= {value}", value, expression.strip()))
+
+    def test_sine_is_one_with_the_precision_qalc_prints(self):
+        # qalc marks the approximate result with trailing zeros, as in the Wofi launcher.
+        row = self.only("calculator", "sin(pi/2)")
+        self.assertEqual((row.kind, Decimal(row.value)), ("copy", 1))
+
+    def test_incomplete_invalid_and_rejected_input_only_gives_a_message(self):
+        for expression in ("6*", "sqrt(", "sqrt()", "hello", "().__class__", "pi.real", "sqrt(x=4)", "open(1)",
+                           "[1]", "'a'", "1 if 1 else 2", "1<2", "1;2", "1e100", "-1e100", "9" * 101,
+                           "1+" * 128 + "1", "sqrt sqrt"):
+            with self.subTest(expression=expression[:20]):
+                row = self.only("calculator", expression)
+                self.assertEqual((row.kind, row.title, row.value), ("message", "Complete or correct the expression", ""))
+
+    def test_length_limit_is_256_characters(self):
+        self.assertEqual(self.only("calculator", "1" + " " * 254 + "+1").kind, "message")
+        self.assertEqual(self.only("calculator", "1" + " " * 253 + "+1").value, "2")
+        self.assertEqual(self.only("calculator", "1" + " " * 254 + "+1").detail, "Calculation is too long")
+
+    def test_empty_input_shows_a_hint(self):
+        self.assertEqual(self.only("calculator", "").title, "Type an expression")
+
+
+class ConversionTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store_rates()
+
+    def test_catalog_sizes(self):
+        self.assertEqual([row.title for row in self.rows("conversions")],
+                         ["Currency", "Weight", "Length", "Temperature", "Volume", "Time", "Area", "Speed", "Data size"])
+        self.assertEqual(len(self.rows("convert:currency")), 154)
+
+    def test_popular_currencies_come_first(self):
+        rows = self.rows("convert:currency")
+        self.assertEqual([row.title[:3] for row in rows[:16]], POPULAR)
+        others = [row.title[:3] for row in rows[16:]]
+        self.assertEqual(others, sorted(others))
+
+    def test_search_by_name_code_and_alias(self):
+        for text, title, completion in (("franc", "CHF — Swiss franc", "1 CHF to "), ("pounds", "lb — Pound", "1 lb to "),
+                                        ("kg", "kg — Kilogram", "1 kg to "), ("mph", "mi/h — Miles per hour", "1 mi/h to ")):
+            with self.subTest(text=text):
+                rows = {row.title: row for row in self.rows("conversions", text)}
+                self.assertEqual((rows[title].kind, rows[title].completion), ("source", completion))
+        self.assertIn("convert:temperature", self.values("conversions", "temperature"))
+
+    def test_source_selection_keeps_a_typed_amount(self):
+        without = next(row for row in self.rows("convert:currency") if row.title == "CHF — Swiss franc")
+        self.assertEqual((without.kind, without.completion), ("complete", "1 CHF to "))
+        typed = next(row for row in self.rows("convert:weight", "10") if row.title == "kg — Kilogram")
+        self.assertEqual(typed.completion, "10 kg to ")
+
+    def test_amount_alone_is_carried_into_the_categories(self):
+        rows = self.rows("conversions", "10")
+        self.assertEqual([row.completion for row in rows[:9]], ["10 "] * 9)
+        self.assertEqual({row.kind for row in rows[:9]}, {"submenu"})
+        self.assertIn("10 kg to ", [row.completion for row in rows[9:]])
+
+    def test_amount_and_source_list_every_target(self):
+        for mode in ("conversions", "convert:currency"):
+            rows = self.rows(mode, "10 CHF")
+            self.assertEqual(len(rows), 153)
+            self.assertEqual({row.kind for row in rows}, {"copy"})
+        self.assertEqual([row.value for row in self.rows("conversions", "10 kg")][:2], ["10000 g", "10000000 mg"])
+        self.assertEqual(len(self.rows("conversions", "10 kg")), 8)
+
+    def test_currency_value_and_detail(self):
+        row = self.only("convert:currency", "10 chf to eur")
+        # 10 / 0.95 = 10.526…
+        self.assertEqual((row.title, row.value, row.completion), ("EUR — Euro: 10.53 EUR", "10.53 EUR", "10 CHF to EUR"))
+        self.assertEqual(row.detail, "10 CHF → EUR | Currency API 2026-01-02 | cached")
+        # 10 × 1.10 / 0.95 = 11.578…
+        self.assertEqual(self.only("conversions", "10 CHF to USD").value, "11.58 USD")
+        self.assertEqual(self.only("convert:currency", "10 CHF to CHF").value, "10.00 CHF")
+
+    def test_unit_values_carry_their_unit(self):
+        for text, value in (("10 km to m", "10000 m"), ("32 degF to degC", "0 °C"), ("1 GiB to MiB", "1024 MiB"),
+                            ("2 h to min", "120 min"), ("1 ft to in", "12 in")):
+            with self.subTest(text=text):
+                self.assertEqual(self.only("conversions", text).value, value)
+        self.assertRegex(self.only("conversions", "10 kg to lb").value, r"^22\.0462\d* lb$")
+
+    def test_target_filter_and_unit_spelling(self):
+        self.assertEqual([row.title.split(":")[0] for row in self.rows("convert:currency", "1 CHF to jpy")], ["JPY — Japanese yen"])
+        self.assertEqual(self.only("convert:length", "1 km -> m").value, "1000 m")
+
+    def test_free_unit_pair_and_equivalent_separators(self):
+        # 10 N / 4.4482216152605 N per pound-force = 2.24808943…
+        values = [self.only("conversions", f"10 N {separator} lbf").value for separator in ("to", "in", "->")]
+        self.assertEqual(len(set(values)), 1)
+        self.assertRegex(values[0], r"^2\.248089\d* lbf$")
+
+    def test_incompatible_units_only_give_a_message(self):
+        row = self.only("conversions", "10 N to furlong")
+        self.assertEqual((row.kind, row.detail), ("message", "Unknown or incompatible conversion units"))
+
+    def test_misspelled_currency_offers_corrections(self):
+        message, *corrections = self.rows("conversions", "10 CHR to EUR")
+        self.assertEqual((message.kind, message.title), ("message", "Unknown currency code: CHR"))
+        self.assertEqual((corrections[0].kind, corrections[0].completion), ("complete", "10 CHF to EUR"))
+        self.assertLessEqual(len(corrections), 3)
+
+
+class RateTests(EngineTestCase):
+    def setUp(self):
+        super().setUp()
+        del os.environ["LAUNCHER_OFFLINE"]
+        os.environ["LAUNCHER_RATE_URLS"] = (self.root / "absent.json").as_uri()
+        os.environ["LAUNCHER_ECB_URL"] = (self.root / "absent.xml").as_uri()
+
+    def test_missing_rate_offers_a_fetch_row_and_typing_downloads_nothing(self):
+        with mock.patch.object(engine, "urlopen", side_effect=AssertionError("network used while typing")):
+            for mode in ("convert:currency", "conversions"):
+                row = self.only(mode, "10 CHF to EUR")
+                self.assertEqual((row.kind, row.completion, row.value), ("refresh", "10 CHF to EUR", ""))
+            self.store_rates({"EUR", "CHF"})
+            kinds = Counter(row.kind for row in self.rows("conversions", "10 CHF"))
+            self.assertEqual(kinds, {"copy": 1, "refresh": 152})
+
+    def test_fetched_rates_update_the_same_engine(self):
+        search = SearchEngine()
+        self.assertEqual(self.rows("conversions", "10 CHF to EUR", search)[0].kind, "refresh")
+        os.environ["LAUNCHER_RATE_URLS"] += " " + rate_source(self.root / "rates.json", engine.CURRENCIES)
+        search.refresh_rates(force=True)
+        row, = self.rows("conversions", "10 CHF to EUR", search)
+        self.assertEqual((row.value, row.detail), ("10.53 EUR", "10 CHF → EUR | Currency API 2026-01-02"))
+        self.assertEqual(self.only("conversions", "10 CHF to EUR").value, "10.53 EUR")
+
+    def test_ecb_is_the_fallback_without_a_cache(self):
+        os.environ["LAUNCHER_ECB_URL"] = ecb_source(self.root / "ecb.xml")
+        data, status = engine.exchange_rates()
+        self.assertEqual((data["source"], data["date"], status), ("ECB", "2026-01-05", ""))
+        self.assertEqual(data["rates"], {"EUR": "1", "USD": "1.2", "CHF": "0.9"})
+
+    def test_offline_wins_over_the_replaced_sources(self):
+        os.environ["LAUNCHER_RATE_URLS"] = rate_source(self.root / "rates.json", engine.CURRENCIES)
+        os.environ["LAUNCHER_ECB_URL"] = ecb_source(self.root / "ecb.xml")
+        os.environ["LAUNCHER_OFFLINE"] = "1"
+        with mock.patch.object(engine, "urlopen", side_effect=AssertionError("download while offline")), \
+                self.assertRaisesRegex(ValueError, "Exchange rates unavailable"):
+            engine.exchange_rates()
+
+    def test_offline_keeps_converting_with_the_labelled_cache(self):
+        self.store_rates(fetched_at=0)
+        search = SearchEngine()
+        search.refresh_rates()
+        self.assertEqual(search.rate_status, "offline cache")
+        row, = self.rows("conversions", "10 CHF to EUR", search)
+        self.assertEqual((row.value, row.detail),
+                         ("10.53 EUR", "10 CHF → EUR | Currency API 2026-01-02 | offline cache"))
+
+    def test_download_only_when_old_incomplete_or_forced(self):
+        os.environ["LAUNCHER_RATE_URLS"] = rate_source(self.root / "rates.json", engine.CURRENCIES)
+        for codes, age, force, status in ((engine.CURRENCIES, 3500, False, "cached"), (engine.CURRENCIES, 3700, False, ""),
+                                          ({"EUR", "CHF"}, 0, False, ""), (engine.CURRENCIES, 0, True, "")):
+            with self.subTest(age=age, force=force, count=len(codes)):
+                self.store_rates(codes, fetched_at=time.time() - age)
+                self.assertEqual(engine.exchange_rates(force=force)[1], status)
+
+    def test_default_sources_and_scan_root(self):
+        for name in ("LAUNCHER_RATE_URLS", "LAUNCHER_ECB_URL", "LAUNCHER_REPO_ROOT"):
+            del os.environ[name]
+        sources = engine.data_sources()
+        self.assertEqual((sources.rate_urls, sources.ecb_url, sources.repo_root, sources.offline),
+                         (engine.RATE_URLS, engine.ECB_URL, "/", False))
+
+
+class ClipboardTests(EngineTestCase):
+    def database(self, *contents, **options):
+        return clipboard_database(self.home / ".clipboard.sqlite", contents, **options)
+
+    def test_newest_first_with_duplicates_merged_and_binary_data_skipped(self):
+        self.database("first", "second", b"\x89PNG\xff\xfe", "", "first", " \n\t ")
+        rows = self.rows("clipboard")
+        self.assertEqual([(row.title, row.value) for row in rows], [("Whitespace", "6"), ("first", "5"), ("second", "2")])
+        self.assertEqual([row.title for row in self.rows("clipboard", "scnd")], ["second"])
+        self.assertEqual([row.title for row in self.rows("clipboard", "zzz")], ["No matching clipboard entries"])
+
+    def test_preview_is_one_line_of_at_most_180_characters(self):
+        self.database("a\n  b\tc " + "x" * 300 + " needle")
+        row, = self.rows("clipboard")
+        self.assertEqual(row.title, "a b c " + "x" * 174)
+        self.assertEqual(len(self.rows("clipboard", "needle")), 1)
+
+    def test_text_is_returned_byte_for_byte(self):
+        text = "  line one\r\nline two ü\0\n\n"
+        self.database(text)
+        self.assertEqual(engine.clipboard_text("1"), text)
+
+    def test_missing_database_expired_entry_and_binary_entry(self):
+        self.assertEqual(self.only("clipboard", "").title, "Clipboard history unavailable")
+        self.database("one", b"\xff")
+        with self.assertRaisesRegex(ValueError, "This clipboard entry has expired; search again"):
+            engine.clipboard_text("7")
+        with self.assertRaisesRegex(ValueError, "not a text clipboard entry"):
+            engine.clipboard_text("2")
+
+    def test_database_is_read_only_unchanged_and_never_stale(self):
+        path = self.database("one", wal=True)
+        tracker = sqlite3.connect(path)
+        self.addCleanup(tracker.close)
+
+        def fingerprint():
+            return hashlib.sha256(path.read_bytes()).digest(), path.stat().st_mtime_ns
+        before = fingerprint()
+        connect = sqlite3.connect
+        with mock.patch.object(engine.sqlite3, "connect", side_effect=connect) as opened:
+            self.assertEqual([row.title for row in self.rows("clipboard")], ["one"])
+            engine.clipboard_text("1")
+        self.assertEqual([call.args[0] for call in opened.call_args_list], [f"{path.as_uri()}?mode=ro"] * 2)
+        self.assertEqual(fingerprint(), before)
+        connection = engine.clipboard_connection()
+        with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+            connection.execute("DELETE FROM c")
+        connection.close()
+        tracker.execute("INSERT INTO c (contents) VALUES ('two')")
+        tracker.commit()
+        self.assertEqual([row.title for row in self.rows("clipboard")], ["two", "one"])
+
+
+class RepositoryTests(EngineTestCase):
+    def store(self, *paths):
+        write_text(self.cache / "repositories.json", json.dumps({"paths": [str(path) for path in paths]}))
+
+    def scan_root(self):
+        # The excluded names (tmp, run, dev) apply to every part of a path, so a usual
+        # temporary directory can never hold a repository that the scan reports.
+        directory = tempfile.TemporaryDirectory(prefix=".repository-test-", dir=PROJECT)
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        if not engine.repository_path_allowed(str(root)):
+            self.skipTest(f"the checkout is below a directory that the repository scan excludes: {root}")
+        return root
+
+    def test_cached_repositories_and_labels(self):
+        os.environ["HOME"] = "/home/someone"
+        self.store("/srv/GitHub/team/alpha", "/home/someone/code/beta", "/opt/gamma", "/x/.cache/hidden", "relative")
+        rows = self.rows("repos")
+        self.assertEqual([(row.title, row.detail) for row in rows],
+                         [("team/alpha", "/srv/GitHub/team/alpha"), ("code/beta", "/home/someone/code/beta"),
+                          ("/opt/gamma", "/opt/gamma")])
+        self.assertEqual([row.title for row in self.rows("repos", "beta")], ["code/beta"])
+        self.assertEqual([row.title for row in self.rows("repos", "zzz")], ["No matching repositories"])
+
+    def test_messages_during_and_after_a_scan(self):
+        self.store("/opt/gamma")
+        search = SearchEngine()
+        search.repos_loading = True
+        self.assertEqual([row.title for row in self.rows("repos", "", search)], ["/opt/gamma", "Scanning repositories…"])
+        search.repos_loading, search.repo_error = False, "Repository scan failed"
+        self.assertEqual(self.rows("repos", "", search)[-1].detail, "Repository scan failed")
+
+    def test_scan_honours_depth_exclusions_and_worktrees(self):
+        root = self.scan_root()
+        for name in ("one/.git/HEAD", "a/b/two/.git/HEAD", ".cache/no/.git/HEAD", "x/.cargo/no/.git/HEAD"):
+            write_text(root / name, "")
+        write_text(root / "tree/.git", "gitdir: /elsewhere")
+        os.environ["LAUNCHER_REPO_ROOT"] = str(root)
+        self.assertEqual(engine.discover_repositories(threading.Event()),
+                         [str(root / "a/b/two"), str(root / "one"), str(root / "tree")])
+        os.environ["REPOS_WOFI_MAX_DEPTH"] = "2"
+        shallow = [str(root / "one"), str(root / "tree")]
+        self.assertEqual(engine.discover_repositories(threading.Event(), root=root), shallow)
+        self.assertEqual(engine.cached_repositories(), shallow)
+
+    def test_cancelled_scan_keeps_the_cache(self):
+        self.store("/opt/gamma")
+        cancelled = threading.Event()
+        cancelled.set()
+        self.assertIsNone(engine.discover_repositories(cancelled))
+        self.assertEqual(engine.cached_repositories(), ["/opt/gamma"])
+
+
+class QuickActionTests(EngineTestCase):
+    def test_empty_menu_shows_only_the_four_categories(self):
+        self.assertEqual([(row.kind, row.title) for row in self.rows("quick-actions")],
+                         [("submenu", title) for title in ("Screenshots", "Desktop", "Audio", "Session & power")])
+
+    def test_categories_hold_fourteen_actions(self):
+        actions = {category: self.values(f"quick:{category}") for category in ("screenshots", "desktop", "audio", "session")}
+        self.assertEqual(actions, {
+            "screenshots": ["screenshot-region", "screenshot-window", "screenshot-output"],
+            "desktop": ["color-picker", "notifications", "waybar"],
+            "audio": ["mute-output", "mute-microphone"],
+            "session": ["lock", "suspend", "hibernate", "logout", "reboot", "shutdown"]})
+        self.assertEqual(sum(map(len, actions.values())), 14)
+
+    def test_parent_searches_categories_and_all_actions(self):
+        rows = self.rows("quick-actions", "audio")
+        self.assertEqual({row.value for row in rows}, {"quick:audio", "mute-output", "mute-microphone"})
+        self.assertIn("reboot", self.values("quick-actions", "restart"))
+        self.assertIn("shutdown", self.values("quick-actions", "power"))
+        self.assertEqual(self.values("quick:audio", "micro"), ["mute-microphone"])
+
+
+class DecisionTests(EngineTestCase):
+    def summary(self, row, key, mode):
+        decision = decide(row, key, mode)
+        return decision.effect, decision.mode, decision.text
+
+    def test_menus_and_sources_open_with_both_keys(self):
+        cases = (
+            (Suggestion("submenu", "Files", value="files"), "main", "", "Files and directories: type a fuzzy name…", "← Back"),
+            (Suggestion("submenu", "Weight", value="convert:weight", completion="10 "), "conversions", "10 ",
+             "Weight: select a source, or type an amount and unit…", "← Conversions"),
+            (Suggestion("source", "CHF", value="convert:currency", completion="1 CHF to "), "conversions", "1 CHF to ",
+             "Currency: select a source, or type an amount and unit…", "← Conversions"),
+            (Suggestion("submenu", "Audio", value="quick:audio"), "quick-actions", "", "Audio: search actions…",
+             "← Quick Actions"))
+        for row, mode, text, placeholder, back in cases:
+            for key in ("enter", "tab"):
+                with self.subTest(row=row.title, key=key):
+                    decision = decide(row, key, mode)
+                    self.assertEqual((decision.effect, decision.mode, decision.text, decision.placeholder, decision.back,
+                                      decision.record_use), ("mode", row.value, text, placeholder, back, True))
+
+    def test_placeholders_of_the_seven_menus(self):
+        self.assertEqual({mode: decide(Suggestion("submenu", "", value=mode), "enter", "main").placeholder for mode in MENUS}, {
+            "files": "Files and directories: type a fuzzy name…", "web": "Search the web…",
+            "conversions": "Search all conversions, or choose a category…", "calculator": "Calculate: 6*10 · sqrt(81)…",
+            "clipboard": "Search clipboard history…", "repos": "Search repositories…",
+            "quick-actions": "Search all quick actions, or choose a type…"})
+
+    def test_completions_with_both_keys(self):
+        for kind, fetch in (("refresh", True), ("complete", False)):
+            for key in ("enter", "tab"):
+                decision = decide(Suggestion(kind, "", completion="10 CHF to EUR"), key, "conversions")
+                self.assertEqual((decision.effect, decision.text, decision.refresh_rates), ("text", "10 CHF to EUR", fetch))
+
+    def test_action_rows(self):
+        for kind in ("copy", "clipboard", "app", "path", "web", "repo", "action"):
+            with self.subTest(kind=kind):
+                row = Suggestion(kind, "title", value="value", completion="completion")
+                decision = decide(row, "enter", "main")
+                self.assertEqual((decision.effect, decision.suggestion, decision.after_close), ("close", row, kind == "action"))
+                self.assertEqual(self.summary(row, "tab", "main"), ("text", "", "completion"))
+                self.assertEqual(self.summary(Suggestion(kind, "title", value="value"), "tab", "main"), ("none", "", ""))
+
+    def test_message_rows_do_nothing(self):
+        for key in ("enter", "tab"):
+            self.assertEqual(self.summary(Suggestion("message", "x", completion="y"), key, "main"), ("none", "", ""))
+
+    def test_deciding_has_no_side_effect_and_unknown_keys_are_refused(self):
+        decide(Suggestion("submenu", "", value="web"), "enter", "main")
+        self.assertFalse(self.state.exists())
+        with self.assertRaisesRegex(ValueError, "Unknown key"):
+            decide(Suggestion("submenu", "", value="web"), "space", "main")
+
+    def test_use_counts_only_when_another_menu_than_main_opens(self):
+        for target, mode, counts in (("web", "main", True), ("web", "web", False), ("main", "web", False)):
+            self.assertEqual(decide(Suggestion("submenu", "", value=target), "enter", mode).record_use, counts)
+        carry_out(decide(Suggestion("submenu", "", value="quick:audio"), "enter", "quick-actions"), None)
+        self.assertEqual(set(engine.submenu_usage()), {"quick:audio", "quick-actions"})
+
+
+class CarryOutTests(EngineTestCase):
+    def activate(self, row, mode="main"):
+        return carry_out(decide(row, "enter", mode), actions_from_environment())
+
+    def test_actions_reach_the_adapter(self):
+        clipboard_database(self.home / ".clipboard.sqlite", ["canary\nsecond line"])
+        repository = self.root / "repos/project"
+        write_text(repository / ".git", "gitdir: /x")
+        report = write_text(self.home / "report", "")
+        cases = ((Suggestion("copy", "", value="60"), "copy"), (Suggestion("clipboard", "", value="1"), "copy"),
+                 (Suggestion("app", "", value="x.desktop"), "start-application"),
+                 (Suggestion("path", "", value=str(report)), "open-path"),
+                 (Suggestion("path", "", value=str(self.home)), "open-path"),
+                 (Suggestion("web", "", value="q"), "web-search"),
+                 (Suggestion("repo", "", value=str(repository)), "open-repository"))
+        for row, _ in cases:
+            self.assertEqual(self.activate(row).effect, "close")
+        intents = self.intents()
+        self.assertEqual([intent["action"] for intent in intents], [action for _, action in cases])
+        self.assertEqual(intents[1]["sha256"], hashlib.sha256(b"canary\nsecond line").hexdigest())
+        self.assertEqual([intent["argv"] for intent in intents[3:5]],
+                         [["xdg-open", str(report)], ["dolphin", str(self.home)]])
+        self.assertEqual(intents[6]["argv"], ["kitty", "--working-directory", str(repository), "-e", "nvim", "."])
+        self.assertNotIn("canary", self.intents_file.read_text())
+        self.assertEqual(engine.recent_paths(), [str(repository), str(self.home), str(report)])
+
+    def test_quick_action_is_carried_out_after_the_close(self):
+        decision = decide(Suggestion("action", "", value="lock"), "enter", "quick:session")
+        self.assertTrue(decision.after_close)
+        self.assertEqual(self.intents(), [])
+        self.assertEqual(carry_out(decision, actions_from_environment()).effect, "close")
+        intents = wait_until(lambda: self.intents() if len(self.intents()) == 2 else None)
+        self.assertEqual(intents[1]["argv"], [str(self.config / "waybar/scripts/power_action.sh"), "lock"])
+
+    def test_vanished_targets_give_an_error_and_record_nothing(self):
+        clipboard_database(self.home / ".clipboard.sqlite", ["one"])
+        plain = self.root / "repos/plain"
+        plain.mkdir()
+        for row, message in (
+                (Suggestion("path", "", value=str(self.home / "gone")), "This path no longer exists; reopen to refresh suggestions"),
+                (Suggestion("repo", "", value=str(self.home / "gone")), "This repository no longer exists; reopen to refresh"),
+                (Suggestion("repo", "", value=str(plain)), "This repository no longer exists; reopen to refresh"),
+                (Suggestion("clipboard", "", value="9"), "This clipboard entry has expired; search again")):
+            with self.subTest(message=message):
+                decision = self.activate(row)
+                self.assertEqual((decision.effect, decision.message), ("error", message))
+        self.assertEqual(self.intents(), [])
+        self.assertFalse((self.state / "path-history.json").exists())
+
+    def test_program_that_cannot_start_gives_an_error_and_records_no_use(self):
+        with mock.patch.object(RecordingActions, "open_path", side_effect=FileNotFoundError("dolphin is missing")):
+            decision = self.activate(Suggestion("path", "", value=str(self.home)))
+        self.assertEqual((decision.effect, decision.message), ("error", "dolphin is missing"))
+        self.assertEqual(engine.recent_paths(), [])
+
+    def test_unwritable_history_does_not_undo_the_action(self):
+        write_text(self.root / "state", "a file where the directory belongs")
+        with mock.patch("sys.stderr"):
+            self.assertEqual(self.activate(Suggestion("path", "", value=str(self.home))).effect, "close")
+            self.assertEqual(self.activate(Suggestion("submenu", "", value="web")).effect, "mode")
+        self.assertEqual(len(self.intents()), 1)
+
+
+class ChildProcessTests(EngineTestCase):
+    """Programs that ignore SIGTERM are still ended, reaped and stripped of their pipes."""
+
+    @contextmanager
+    def cancelled_once_running(self):
+        descriptors = len(os.listdir("/proc/self/fd"))
+        cancelled = threading.Event()
+        pid_file = self.capture / "pid"
+        started = []
+
+        def cancel():
+            wait_until(pid_file.exists)
+            started.append(int(pid_file.read_text()))
+            cancelled.set()
+
+        canceller = threading.Thread(target=cancel)
+        canceller.start()
+        begin = time.monotonic()
+        yield cancelled
+        canceller.join()
+        self.assertLess(time.monotonic() - begin, 5)
+        self.assertFalse(Path(f"/proc/{started[0]}").exists(), "the child still exists, at least as a zombie")
+        self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
+
+    def test_cancelled_search(self):
+        self.fake_programs("fzf", script=STUBBORN_PROGRAM)
+        file_index(self.cache, ["/a"], [self.home])
+        with self.cancelled_once_running() as cancelled:
+            self.assertEqual(engine.fuzzy_matches("a", path=self.cache / "files.index", cancelled=cancelled), [])
+
+    def test_cancelled_calculation(self):
+        self.fake_programs("qalc", script=STUBBORN_PROGRAM)
+        with self.cancelled_once_running() as cancelled, self.assertRaisesRegex(ValueError, "cancelled"):
+            engine.arithmetic("6*10", cancelled)
+
+    def test_cancelled_index_build_keeps_the_old_index(self):
+        self.fake_programs("fd", script=STUBBORN_PROGRAM)
+        file_index(self.cache, ["/old"], [self.home])
+        with self.cancelled_once_running() as cancelled:
+            self.assertIsNone(engine.refresh_file_index(cancelled))
+        self.assertEqual((self.cache / "files.index").read_bytes(), b"/old\0")
+        self.assertEqual({path.name for path in self.cache.iterdir()}, {"files.index", "files-roots.json", "files.lock"})
+
+    def test_cancelled_repository_scan(self):
+        self.fake_programs("fd", script=STUBBORN_PROGRAM)
+        with self.cancelled_once_running() as cancelled:
+            self.assertIsNone(engine.discover_repositories(cancelled))
+
+    def test_deadline_ends_the_child(self):
+        self.fake_programs("slow", script=STUBBORN_PROGRAM)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            engine.run_process(["slow"], timeout=0.5, stdout=subprocess.PIPE)
+        self.assertEqual(Path(f"/proc/self/task/{os.getpid()}/children").read_text(), "")
