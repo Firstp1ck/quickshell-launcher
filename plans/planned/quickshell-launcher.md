@@ -323,6 +323,16 @@ Blocked in the session, and not replaced by other checks: clicks, the click guar
 
 Questions Sol raised, answered by the orchestrator without a change, for the user to overrule: rates from a fresh cache are labelled "cached" and only after a failed download "offline cache" (the label says what the launcher knows); in Weight, `2.5 kg to s` offers Stone by fuzzy match while `second` gives no row (behavior of the current launcher, kept); going back restores mode and text, not the selected row (as the protocol says).
 
+### Exploratory GUI review, round 2: a fresh GPT Sol reviewer, high, on `f2bc162`
+
+Outcome: FAIL, one finding, confidence 94/100. The reviewer got no verdicts of round 1. It covered every keyboard route of the catalog with a normal pass and at least two passes with mistakes or interruptions of its own (116 passes), changed data under the open launcher (files, repositories, applications, clipboard entries, the rate cache, the index), held keys, paused the helper, and used outputs of 480 × 360 and of scale 1.25, 1.5 and 2. Report and evidence: `/mnt/SSD_NVME_4TB/Development/quickshell-launcher-review/round-2/`.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| R2-01 | When the file index disappears while the launcher is open, a file query shows "Building file suggestions… The background file index will appear shortly" for good (3 of 3, still so after 20 s); only a reopening builds it. | Accepted, although the reach is small (somebody removes the cache during an opening, or edits the search roots): the message promises a build that nobody started. The freshness check runs once per opening. |
+
+Blocked or not run, as in round 1: everything with the pointer, a successful rate download, a build or scan seen in flight, real effects, input methods. Questions the reviewer raised, answered by the orchestrator without a change, for the user to overrule: applications removed during an opening stay listed until the next one (the list is read per opening; a real start of a removed entry reports an error); a clipboard database that disappears has no wording of its own; `1,5 kg to g` with a decimal comma gives no result in the session's English locale; an index rebuilt by another program during an opening is not announced unless the helper waits for it.
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.

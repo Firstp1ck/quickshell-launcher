@@ -34,8 +34,15 @@
 - Convert with cached rates and no network: ask for a missing rate, read the notice, change the target to a cached currency, press Enter; the result is labelled as offline cache and copied.
 - Recover from a failed rate download: press Enter or Tab on the fetch row without a network; the notice says so, nothing is copied and the menu stays usable.
 - Paste a long or multi-line text: paste it into the search field of any menu, then replace it; line breaks become spaces and the corrected search runs.
-- Undo an edit: change the text and press Ctrl+Z; the edit is undone, and after a reopening there is nothing to undo.
+- Undo an edit: change the text, press Ctrl+Z and then redo; the edit is undone and comes back, and after a reopening there is nothing to undo.
 - Use a small screen: open the launcher on an output smaller than the window, go through a long list, press Escape; the window fits and the selected row stays readable.
+- Keep searching files when the index disappears: while the launcher is open, the file index is removed; type a file name and wait; the index is built again and the match appears without a reopening.
+- Open a folder from a completed path: search a folder whose name has spaces, press Tab, then Enter; the field holds the whole path and the folder opens in the file manager.
+- Recover from a repository that moved: press Enter on a repository that was renamed after it was listed, read the error, reopen and search the new name; nothing opens first, then the renamed repository does.
+- Recover from an expired clipboard entry: press Enter on an entry that was removed from the history meanwhile, read the error, search a newer entry; nothing is copied first, then the newer entry is.
+- Use rates that another program replaced: convert, close, let the rate cache be replaced, reopen and convert again; the result and its date come from the new rates.
+- Type while the search restarts: the helper stops, close and reopen, type at once; the rows for the new text appear when the search is back.
+- Recover after the search stopped three times: reopen after "Search is unavailable", search an application, press Enter; the search runs again and the application starts.
 
 ## Workflows tested
 
@@ -72,6 +79,13 @@
 | Paste a long or multi-line text | PASS |
 | Undo an edit | PASS |
 | Use a small screen | PASS |
+| Keep searching files when the index disappears | FAIL |
+| Open a folder from a completed path | PASS |
+| Recover from a repository that moved | PASS |
+| Recover from an expired clipboard entry | PASS |
+| Use rates that another program replaced | PASS |
+| Type while the search restarts | PASS |
+| Recover after the search stopped three times | PASS |
 
 ## Potential workflows
 
