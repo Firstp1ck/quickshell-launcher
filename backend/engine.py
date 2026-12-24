@@ -336,6 +336,9 @@ def arithmetic(expression, cancelled=None):
     return qalc(re.sub(r"\btau\b", "(2*pi)", expression), cancelled, nounits=True)
 
 
+_CURRENCY_CODE = re.compile(r"[A-Z]{3}")
+
+
 def validate_rates(data):
     """Return the rates of a cache as numbers, or raise; which currencies it holds besides EUR does not matter."""
     if not isinstance(data, dict) or not isinstance(data.get("rates"), dict):
@@ -345,7 +348,7 @@ def validate_rates(data):
     rates = {code: Decimal(value) for code, value in data["rates"].items()}
     if rates.get("EUR") != 1:
         raise ValueError("Incomplete exchange-rate data")
-    if any(not re.fullmatch(r"[A-Z]{3}", code) or not value.is_finite() or value <= 0
+    if any(not _CURRENCY_CODE.fullmatch(code) or not value.is_finite() or value <= 0
            for code, value in rates.items()):
         raise ValueError("Invalid exchange-rate data")
     return rates
@@ -436,7 +439,7 @@ def exchange_rates(*, force=False):
     return data, ""
 
 
-def currency_conversion(amount, base, quote, *, data=None, cache_status=""):
+def currency_conversion(amount, base, quote, *, data=None, cache_status="", validated=None):
     value = Decimal(amount)
     if not value.is_finite() or abs(value) >= Decimal("1e20"):
         raise ValueError("Currency amount must be finite and below 1e20")
@@ -444,7 +447,7 @@ def currency_conversion(amount, base, quote, *, data=None, cache_status=""):
         return f"{value:.2f} {quote}", "Currency conversion (same currency)"
     if data is None:
         raise ValueError("Exchange rates are loading; try again in a moment")
-    rates = validate_rates(data)
+    rates = validated if validated is not None else validate_rates(data)
     if base not in rates or quote not in rates:
         raise ValueError(f"No cached rate for {base} to {quote}")
     converted = value * rates[quote] / rates[base]
@@ -1150,6 +1153,12 @@ def category_suggestions(category, query, rates, status, cancelled):
                 completion = f"{amount} {source} to {target}"
                 rows.append(Suggestion("copy", f"{target} — {name}: {value}", f"{completion} | {name}", value, completion))
         return rows
+    validated = None
+    if rates:
+        try:
+            validated = validate_rates(rates)
+        except (ValueError, KeyError, TypeError, InvalidOperation):
+            validated = None
     rows = []
     for target, name in targets:
         if cancelled.is_set():
@@ -1159,7 +1168,8 @@ def category_suggestions(category, query, rates, status, cancelled):
             rows.append(Suggestion("refresh", completion, f"{name} · Enter or Tab fetches currency rates", completion=completion))
             continue
         try:
-            value, detail = currency_conversion(amount, source, target, data=rates, cache_status=status)
+            value, detail = currency_conversion(amount, source, target, data=rates, cache_status=status,
+                                                validated=validated)
             rows.append(Suggestion("copy", f"{target} — {name}: {value}", detail, value, completion))
         except (ValueError, InvalidOperation, subprocess.SubprocessError) as error:
             rows.append(Suggestion("message", f"Cannot convert to {target}", str(error)))
@@ -1177,12 +1187,14 @@ def conversion_suggestions(query, rates, status, cancelled):
         targets = [target for target in POPULAR if target != code]
         targets += [target for target in sorted(CURRENCIES) if target not in targets and target != code]
         targets = [target for target in targets if not target_prefix or target.startswith(target_prefix.upper())]
+        validated = validate_rates(rates) if rates and code in rates["rates"] and any(t in rates["rates"] for t in targets) else None
         for target in targets:
             if cancelled.is_set():
                 break
             completion = f"{amount} {code} to {target}"
             if rates and target in rates["rates"] and code in rates["rates"]:
-                value, detail = currency_conversion(amount, code, target, data=rates, cache_status=status)
+                value, detail = currency_conversion(amount, code, target, data=rates, cache_status=status,
+                                                    validated=validated)
                 result.append(Suggestion("copy", f"{amount} {code} → {value}", detail, value, completion))
             else:
                 result.append(Suggestion("refresh", completion, "Rate not cached · Enter or Tab fetches currency rates",

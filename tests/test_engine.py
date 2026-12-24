@@ -458,6 +458,16 @@ class ConversionTests(EngineTestCase):
         self.assertEqual([row.value for row in self.rows("conversions", "10 kg")][:2], ["10000 g", "10000000 mg"])
         self.assertEqual(len(self.rows("conversions", "10 kg")), 8)
 
+    def test_currency_batch_validates_rates_once_and_rejects_damaged_rates(self):
+        search = SearchEngine()
+        with mock.patch.object(engine, "validate_rates", wraps=engine.validate_rates) as validated:
+            rows = self.rows("conversions", "10 CHF", search)
+            self.assertEqual(len(rows), 153)
+            self.assertEqual(validated.call_count, 1)
+        search.rates = {"date": "2999-01-01", "rates": {"EUR": "1", "CHF": "0.95", "USD": "1.1"}}
+        row = self.rows("convert:currency", "10 CHF to USD", search)[0]
+        self.assertEqual((row.kind, row.title), ("message", "Cannot convert to USD"))
+
     def test_currency_value_and_detail(self):
         row = self.only("convert:currency", "10 chf to eur")
         # 10 / 0.95 = 10.526…
