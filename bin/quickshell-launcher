@@ -11,6 +11,7 @@ unset QS_CONFIG_PATH QS_CONFIG_NAME QS_MANIFEST
 
 START_SECONDS=5
 CALL_SECONDS=5
+END_SECONDS=4
 
 usage() {
     cat <<'EOF'
@@ -68,7 +69,37 @@ add_flatpak_directories() {
 # Hold the start lock until this process ends, so only one caller at a time starts or stops an instance.
 lock() {
     exec 9>"${XDG_RUNTIME_DIR:?is not set}/quickshell-launcher.lock"
-    flock -w $((START_SECONDS + CALL_SECONDS)) 9 || fail "another start or stop of the launcher does not end"
+    flock -w $((START_SECONDS + CALL_SECONDS + END_SECONDS)) 9 || fail "another start or stop of the launcher does not end"
+}
+
+# Print the processes that carry the mark of this start.
+marked() {
+    local directory entry
+    for directory in /proc/[0-9]*; do
+        [[ -O $directory ]] || continue
+        while IFS= read -r -d '' entry; do
+            if [[ $entry == "$mark" ]]; then
+                printf '%s\n' "${directory#/proc/}"
+                break
+            fi
+        done 2>/dev/null <"$directory/environ" || true
+    done 2>/dev/null
+}
+
+# End what a failed start leaves behind. A detached instance is no child of this script and may not be known to
+# qs yet, so its environment is what tells it from every other process. Runs before the lock is released.
+end_started() {
+    local begin=$SECONDS signal pids
+    while true; do
+        mapfile -t pids < <(marked)
+        ((${#pids[@]})) || return 0
+        ((SECONDS - begin <= END_SECONDS)) || break
+        signal=TERM
+        ((SECONDS - begin < 2)) || signal=KILL
+        kill -s "$signal" "${pids[@]}" 2>/dev/null || true
+        sleep 0.05
+    done
+    printf 'quickshell-launcher: the failed start left processes: %s\n' "${pids[*]}" >&2
 }
 
 # Start an instance unless one runs. The caller holds the lock.
@@ -77,14 +108,17 @@ start() {
     ! running || return 0
     local deadline=$((SECONDS + START_SECONDS))
     add_flatpak_directories
+    mark=QUICKSHELL_LAUNCHER_START=$$-$EPOCHREALTIME
+    trap end_started EXIT
     # -d detaches the instance and returns once it is loaded; -n refuses a second one that was started without
     # this script. The instance must not inherit the lock.
-    (cd -- "$HOME" && exec timeout "$START_SECONDS" qs -n -d -p "$config") </dev/null >/dev/null 2>&1 9>&- ||
+    (cd -- "$HOME" && export "${mark?}" && exec timeout "$START_SECONDS" qs -n -d -p "$config") </dev/null >/dev/null 2>&1 9>&- ||
         fail "the launcher did not start; see: qs log -p '$config'"
     until running; do
         ((SECONDS < deadline)) || fail "the launcher did not answer within $START_SECONDS s; see: qs log -p '$config'"
         sleep 0.05
     done
+    trap - EXIT
 }
 
 stop() {

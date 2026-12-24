@@ -80,6 +80,8 @@ PanelWindow {
         id: helper
         command: ["python3", "-u", "-B", "-m", "backend.helper"]
         workingDirectory: Quickshell.shellPath("../..")
+        // The mark of bin/quickshell-launcher on what it starts must not reach the programs the user starts.
+        environment: ({QUICKSHELL_LAUNCHER_START: null}) // qmllint disable incompatible-type
         stdinEnabled: true
         running: true
         stdout: SplitParser { onRead: line => window.receive(line) }
