@@ -29,12 +29,15 @@ class TraceReader:
         return next((line for line in self.read()[since:]
                      if all(line.get(name) == value for name, value in fields.items())), None)
 
-    def wait(self, since=0, timeout=15, **fields):
-        """Return the first line after `since` with these fields; None as a value means the field is absent."""
+    def wait(self, since=0, problem="the trace is incomplete", timeout=15, **fields):
+        """Return the first line after `since` with these fields; None as a value means the field is absent.
+
+        At the deadline the error names the problem.
+        """
         deadline = time.monotonic() + timeout
         while not (line := self.find(since, **fields)):
             if time.monotonic() > deadline:
-                raise TimeoutError(f"no trace line {fields}; last lines: {self.lines[-8:]}")
+                raise TimeoutError(f"{problem}: no trace line {fields}; last lines: {self.lines[-8:]}")
             time.sleep(0.002)
         return line
 
