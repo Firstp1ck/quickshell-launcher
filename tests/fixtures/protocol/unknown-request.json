@@ -1,0 +1,27 @@
+{
+  "about": "The helper did not understand a request.",
+  "steps": [
+    {"do": "show"},
+    {"send": {"op": "open", "session": 1}},
+    {"receive": {"event": "rows", "session": 1, "gen": 0, "rows": [
+      {"kind": "submenu", "title": "Find files and directories"},
+      {"kind": "submenu", "title": "Search the web"},
+      {"kind": "submenu", "title": "Convert currencies and units"},
+      {"kind": "submenu", "title": "Calculate"},
+      {"kind": "submenu", "title": "Clipboard history"},
+      {"kind": "submenu", "title": "Repositories"},
+      {"kind": "submenu", "title": "Quick actions"},
+      {"kind": "app", "title": "Archive Box", "detail": "Create and extract archives", "icon": "archive-box"},
+      {"kind": "app", "title": "Blue Notebook", "detail": "Take notes in plain text", "icon": "blue-notebook"},
+      {"kind": "app", "title": "Cedar Mail", "detail": "Read and write email", "icon": "cedar-mail"},
+      {"kind": "app", "title": "Drift Player", "icon": "drift-player"},
+      {"kind": "app", "title": "Ember Terminal", "detail": "Command line", "icon": "/home/robin/.local/share/icons/ember.png"},
+      {"kind": "app", "title": "Fern Paint", "detail": "Draw and edit pictures"},
+      {"kind": "app", "title": "Glass Browser", "detail": "Browse the web", "icon": "glass-browser"},
+      {"kind": "app", "title": "Harbor Files", "detail": "Manage files and folders", "icon": "harbor-files"},
+      {"kind": "app", "title": "Iris Photos", "detail": "View and sort photos", "icon": "iris-photos"},
+      {"kind": "app", "title": "Juniper Calendar", "detail": "Plan your days", "icon": "juniper-calendar"}
+    ]}},
+    {"receive": {"event": "error", "message": "Unknown request: frobnicate"}}
+  ]
+}

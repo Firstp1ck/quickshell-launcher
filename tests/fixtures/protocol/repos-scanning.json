@@ -1,0 +1,36 @@
+{
+  "about": "Known repositories while a scan runs.",
+  "steps": [
+    {"do": "show"},
+    {"send": {"op": "open", "session": 1}},
+    {"receive": {"event": "rows", "session": 1, "gen": 0, "rows": [
+      {"kind": "submenu", "title": "Find files and directories"},
+      {"kind": "submenu", "title": "Search the web"},
+      {"kind": "submenu", "title": "Convert currencies and units"},
+      {"kind": "submenu", "title": "Calculate"},
+      {"kind": "submenu", "title": "Clipboard history"},
+      {"kind": "submenu", "title": "Repositories"},
+      {"kind": "submenu", "title": "Quick actions"},
+      {"kind": "app", "title": "Archive Box", "detail": "Create and extract archives", "icon": "archive-box"},
+      {"kind": "app", "title": "Blue Notebook", "detail": "Take notes in plain text", "icon": "blue-notebook"},
+      {"kind": "app", "title": "Cedar Mail", "detail": "Read and write email", "icon": "cedar-mail"},
+      {"kind": "app", "title": "Drift Player", "icon": "drift-player"},
+      {"kind": "app", "title": "Ember Terminal", "detail": "Command line", "icon": "/home/robin/.local/share/icons/ember.png"},
+      {"kind": "app", "title": "Fern Paint", "detail": "Draw and edit pictures"},
+      {"kind": "app", "title": "Glass Browser", "detail": "Browse the web", "icon": "glass-browser"},
+      {"kind": "app", "title": "Harbor Files", "detail": "Manage files and folders", "icon": "harbor-files"},
+      {"kind": "app", "title": "Iris Photos", "detail": "View and sort photos", "icon": "iris-photos"},
+      {"kind": "app", "title": "Juniper Calendar", "detail": "Plan your days", "icon": "juniper-calendar"}
+    ]}},
+    {"do": "click", "row": 5},
+    {"send": {"op": "activate", "session": 1, "gen": 0, "row": 5, "key": "enter"}},
+    {"receive": {"event": "effect", "session": 1, "gen": 0, "effect": "mode", "mode": "repos", "text": "", "placeholder": "Search repositories…", "back": "← Back"}},
+    {"send": {"op": "query", "session": 1, "gen": 1, "mode": "repos", "text": ""}},
+    {"receive": {"event": "rows", "session": 1, "gen": 1, "rows": [
+      {"kind": "repo", "title": "robin/garden-planner", "detail": "/home/robin/Projects/github/robin/garden-planner"},
+      {"kind": "repo", "title": "robin/tide-tables", "detail": "/home/robin/Projects/github/robin/tide-tables"},
+      {"kind": "repo", "title": "Projects/scratch", "detail": "/home/robin/Projects/scratch"},
+      {"kind": "message", "title": "Scanning repositories…", "detail": "Cached matches remain available"}
+    ]}}
+  ]
+}

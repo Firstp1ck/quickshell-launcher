@@ -1,0 +1,38 @@
+{
+  "about": "A calculation with its result, which Enter copies.",
+  "steps": [
+    {"do": "show"},
+    {"send": {"op": "open", "session": 1}},
+    {"receive": {"event": "rows", "session": 1, "gen": 0, "rows": [
+      {"kind": "submenu", "title": "Find files and directories"},
+      {"kind": "submenu", "title": "Search the web"},
+      {"kind": "submenu", "title": "Convert currencies and units"},
+      {"kind": "submenu", "title": "Calculate"},
+      {"kind": "submenu", "title": "Clipboard history"},
+      {"kind": "submenu", "title": "Repositories"},
+      {"kind": "submenu", "title": "Quick actions"},
+      {"kind": "app", "title": "Archive Box", "detail": "Create and extract archives", "icon": "archive-box"},
+      {"kind": "app", "title": "Blue Notebook", "detail": "Take notes in plain text", "icon": "blue-notebook"},
+      {"kind": "app", "title": "Cedar Mail", "detail": "Read and write email", "icon": "cedar-mail"},
+      {"kind": "app", "title": "Drift Player", "icon": "drift-player"},
+      {"kind": "app", "title": "Ember Terminal", "detail": "Command line", "icon": "/home/robin/.local/share/icons/ember.png"},
+      {"kind": "app", "title": "Fern Paint", "detail": "Draw and edit pictures"},
+      {"kind": "app", "title": "Glass Browser", "detail": "Browse the web", "icon": "glass-browser"},
+      {"kind": "app", "title": "Harbor Files", "detail": "Manage files and folders", "icon": "harbor-files"},
+      {"kind": "app", "title": "Iris Photos", "detail": "View and sort photos", "icon": "iris-photos"},
+      {"kind": "app", "title": "Juniper Calendar", "detail": "Plan your days", "icon": "juniper-calendar"}
+    ]}},
+    {"do": "click", "row": 3},
+    {"send": {"op": "activate", "session": 1, "gen": 0, "row": 3, "key": "enter"}},
+    {"receive": {"event": "effect", "session": 1, "gen": 0, "effect": "mode", "mode": "calculator", "text": "", "placeholder": "Calculate: 6*10 · sqrt(81)…", "back": "← Back"}},
+    {"send": {"op": "query", "session": 1, "gen": 1, "mode": "calculator", "text": ""}},
+    {"receive": {"event": "rows", "session": 1, "gen": 1, "rows": [
+      {"kind": "message", "title": "Type an expression", "detail": "6*10 · sqrt(81) · (6+4)/2"}
+    ]}},
+    {"do": "text", "text": "6*10"},
+    {"send": {"op": "query", "session": 1, "gen": 2, "mode": "calculator", "text": "6*10"}},
+    {"receive": {"event": "rows", "session": 1, "gen": 2, "rows": [
+      {"kind": "copy", "title": "= 60", "detail": "6*10"}
+    ]}}
+  ]
+}
