@@ -30,13 +30,13 @@ ListView {
     }
 
     // Where the selected row is in `next`, or -1. Rows have no id, and some look the same, as two clipboard entries
-    // with one beginning do. Among those their order decides.
+    // with one beginning do. The n-th of those stays the n-th, and without an n-th the selected row is gone.
     function find(next) {
         if (!selectable(selected)) return -1
         const wanted = rows[selected]
         const same = each => each.kind === wanted.kind && each.title === wanted.title && (each.detail ?? "") === (wanted.detail ?? "")
         const places = next.map((_, index) => index).filter(index => same(next[index]))
-        return places[Math.min(rows.slice(0, selected).filter(same).length, places.length - 1)] ?? -1
+        return places[rows.slice(0, selected).filter(same).length] ?? -1
     }
 
     function step(down) {

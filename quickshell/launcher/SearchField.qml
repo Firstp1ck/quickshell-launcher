@@ -25,11 +25,14 @@ TextField {
     // Returns the text. Not by assigning it: that would lose the undo history and move the cursor to the end.
     function joinLines() {
         adjusting = true
+        let cursor = cursorPosition
         for (let found; (found = /[\r\n]+/.exec(text));) {
             const end = found.index + found[0].length
-            insert(end, " ") // first, so that a cursor behind the run stays behind the space
-            remove(found.index, end)
+            remove(found.index, end) // first, because Qt refuses an insertion into a full field
+            insert(found.index, " ")
+            cursor = cursor < end ? Math.min(cursor, found.index) : cursor - found[0].length + 1
         }
+        cursorPosition = cursor // the insertion leaves a cursor at its place before the space
         adjusting = false
         return text
     }
