@@ -44,6 +44,12 @@ The launcher window is about to be shown. `session` is a number that grows with 
 
 QML takes the next `gen` the moment the text or the mode changes, before its debounce timer runs. Rows of the earlier `gen` cannot be activated from then on, even though the query for the new one has not been sent yet.
 
+When QML sends a query:
+
+- After a typed edit it waits 100 ms for more keys, except in the main menu, where it sends at once.
+- After a change of mode, after going back and after a `text` effect it sends at once: nobody is typing then.
+- A paste with line breaks is one edit; each run of line breaks arrives as one space.
+
 ### `activate`
 
 ```json
@@ -128,7 +134,13 @@ The complete result of one query, in display order. An empty result is sent as o
 
 Rows carry no values, commands or clipboard bodies. The helper keeps them and resolves a row by `(session, gen, row)`.
 
-QML shows rows only when `session` and `gen` match its newest query.
+QML shows rows only when `session` and `gen` match its newest query. What stays on screen in the meantime:
+
+- Within one mode the earlier rows stay until the new ones arrive. They cannot be activated in between.
+- At a change of mode the list is emptied at once, so rows of one mode never stand under the placeholder of another.
+- At an opening the main menu's rows of the last opening are shown from QML's own copy until the helper's answer arrives. They cannot be activated before it.
+
+When rows replace others because of a `changed` event, the selection follows its row: the same occurrence of the same `kind`, `title` and `detail` stays selected at its new place. If that row is gone, the first row that can be selected is selected.
 
 ### `effect`
 
@@ -148,6 +160,10 @@ The answer to `activate`.
 | `close` | Hides the window. The action has been started or handed to its adapter. For a quick action the helper writes this event first and then starts a detached child that waits 0.2 s before it runs the command, so the window is gone when a screenshot or picker starts. |
 | `error` | Stays open and shows `message` in the status line as an error. |
 | `none` | Nothing. |
+
+QML applies an effect only if `session` is the open session and `gen` is the generation of the activation it waits for. Going back ends that wait: Enter works in the earlier mode as soon as its rows are there, and a late `mode`, `text`, `error` or `none` of the activation that was left is ignored. Its late `close` still hides the window, because the action has started and may need the screen; a `close` for any other generation is ignored.
+
+After a `mode` effect, after going back, and after a `text` effect that a click caused, QML ignores clicks for 400 ms, so the second click of a double-click cannot hit a row that took the place of the clicked one. Keys are not held back.
 
 Going back is done by QML alone: it pops the stack, restores the earlier mode with its text, placeholder and Back label, and queries it. The helper is not told, so going back never counts as a use. The placeholder of `main` and the two default hints of the status line are fixed texts in QML.
 
@@ -185,7 +201,7 @@ A request could not be understood. Shown in the status line.
 ## Failure behavior
 
 - If the helper exits, QML shows "Search stopped. Restarting…" and starts it again after three seconds. Rows from the dead helper stay visible but cannot be activated.
-- After a restart QML sends `open` again for the session only if the window is still visible, then its current query with a new `gen`. If the window was closed in the meantime the helper is still restarted, so the next opening is warm, and no `open` is sent for the closed session. At no time do two helpers run.
+- After a restart QML sends `open` again for the session only if the window is still visible, then its current query with a new `gen`. A window that is opened while no helper runs sends its `open` when the new helper is ready, and a query only if something was typed by then. If the window was closed in the meantime the helper is still restarted, so the next opening is warm, and no `open` is sent for the closed session. At no time do two helpers run.
 - After three exits in a row without a `rows` event in between, QML stops restarting and shows "Search is unavailable. Reopen the launcher to retry." The next opening of the window tries again.
 - The helper survives a failing query: it sends a `message` row with tone `error` naming what failed.
 - When the input ends, the helper finishes what runs and exits within two seconds. An activation that has not ended by then is dropped: its action does not run, and the helper names it on standard error as far as that can be written without waiting. QML shows nothing for it, because the window is already gone. The promise of exactly one `effect` per activation does not hold for a dropped one: usually none follows; a `close` that was already on its way when the limit ended can still arrive without its quick action.

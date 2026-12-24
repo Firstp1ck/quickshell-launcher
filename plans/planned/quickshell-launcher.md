@@ -286,6 +286,25 @@ Performance candidates Neon named for the measured phase, none applied: query at
 
 Fixes merged: T1–T3 and N9 at `edb0e25` (worker commits `6201353`..`13470eb`), N1–N8, N10 and N11 at `f390a5d` (worker commits `48d51d1`..`bb7709f`). Scope checked and diffs read by the orchestrator; on the merged tree 286 unit tests, 163 offscreen interface tests, lint, three live runs in a row and `./dev.sh bench --quick` pass. Notes: a late `close` of an activation whose mode was left still closes the window, because its action has started; `stop` repeats `qs kill` until `qs` reports no instance, and cannot end an instance that is frozen completely; the guard for a `ready` after the helper's end has no test, because Quickshell never delivered such a line in five tries; the worker found and fixed a second cause of the `test_files` failures (the word "budget" fuzzy-matched every path when the random session name held a "g"). The query after a mode change, Back and a completion is now sent at once.
 
+### Interface and lifecycle, round 2 (last): GPT Sol, high, on the fix diffs `622bdf8..cc879ef` and `f4b2cc1..bb7709f`
+
+Verdict: acceptable after fixes, confidence 97/100. I2, I6, I7 and I9 resolved; I1, I3, I4, I5 and I8 partly; N1, N3, N5, N7, N10, N11 and the immediate query correct; N2, N4, N6 and N8 partly. Sol switched fixes off and saw their tests fail, ran 163 offscreen checks, 34 Python checks, lint and three nested runs, and confirmed in a live run that Quickshell 0.3.2 removes the start mark from the helper's environment.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| U1 | A completion by keyboard starts the click guard, so a deliberate click right after it is lost. | Accepted: the guard starts only after a completion by click. |
+| U2 | With the second of two identical rows selected, a refresh that keeps one copy selects that copy. | Accepted: the same occurrence or the first selectable row. |
+| U3 | A paste that fills the field to its limit loses the space that replaces a line break. | Accepted. |
+| U4 | The quick-action live test passes while the compositor still shows the window. | Accepted: the layer must be gone when the command's record appears. |
+| U5 | Warm openings in the live tests go on without the `painted` point of the current rows. | Accepted. |
+| U6 | The missing-index live test fails when the random session name contains its search word. | Accepted. |
+| U7 | `stop` can run past its limit when `qs kill` ignores SIGTERM, and takes any output with "No running instances" for success. | Accepted. |
+| U8 | A `close` for a generation that was never activated hides the window. | Accepted: only the `close` of an activation the user left is taken. |
+| U9 | The cleanup after a failed start signals process numbers after checking them; a number reused in between could be hit. | Rejected: a failure path, same user only, a window of microseconds, and bash has no process handles. |
+| U10 | The helper-restart live test starts its clock late and can fail on a slow host. | Accepted. |
+
+Protocol notes Sol asked for are in `docs/protocol.md` now: when a query is sent, what stays on screen, how the selection follows a refresh, which effects are applied, the click guard, and an opening while no helper runs. This unit has had its two rounds; the fixes are checked in the final Sol review of the whole candidate.
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.
