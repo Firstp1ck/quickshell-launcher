@@ -8,8 +8,8 @@ dist=$(realpath "${2:?Pass the build artifact directory}")
 fail() { echo "publish-release: $1" >&2; exit 1; }
 commit=${GITHUB_SHA:?The commit of the build is not set}
 
-# Fail unless the tag on GitHub leads to the commit of the build. release.sh can move the tag of a release that was
-# not published, and a run that started before would then publish files of another commit under it.
+# Fail unless the tag on GitHub leads to the commit of the build. The ruleset that release.sh asks for keeps it there,
+# but it can be switched off.
 check_tag() {
     local object type sha
     object=$(gh api "repos/{owner}/{repo}/git/ref/tags/$tag" --jq '"\(.object.type) \(.object.sha)"') ||

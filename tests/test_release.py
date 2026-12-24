@@ -1,4 +1,5 @@
 """scripts/release.sh and packaging/publish-release.sh against a private Git remote and a fake gh."""
+import json
 import os
 import shutil
 import subprocess
@@ -36,9 +37,10 @@ case "$1" in
     api)
         test "${RELEASE_API_FAIL:-0}" = 0
         case "$*" in
-            */actions/workflows/appimage.yml/runs*)
-                test "${RUNS_FAIL:-0}" = 0
-                test -z "${ACTIVE_RUN:-}" || printf '%s\\n' "$ACTIVE_RUN" ;;
+            *rulesets/7*) printf '%s' "$RULESET" | jq -r "$4" ;;
+            *rulesets*)
+                test "${RULESETS_FAIL:-0}" = 0
+                printf '[{"id": 7, "target": "tag", "enforcement": "%s"}]' "$ENFORCEMENT" | jq -r "$5" ;;
             *) printf '%s\\n' "${RELEASE_STATE:-}" ;;
         esac ;;
     workflow) printf '%s\\n' "$*" > "$RELEASE_DISPATCH" ;;
@@ -47,17 +49,17 @@ esac
 ''')
         fake.chmod(0o755)
         self.env.update(PATH=str(fake.parent) + os.pathsep + self.env["PATH"],
-                        PYTHONDONTWRITEBYTECODE="1", RELEASE_DISPATCH=str(self.root / "dispatch"))
+                        PYTHONDONTWRITEBYTECODE="1", RELEASE_DISPATCH=str(self.root / "dispatch"),
+                        ENFORCEMENT="active", RULESET=self.ruleset())
         self.git("add", ".")
         self.git("commit", "-m", "Initial release")
         self.git("remote", "add", "origin", str(self.remote))
         self.git("push", "origin", "main")
-        self.git("tag", "-a", "v0.1.0", "-m", "Initial tag")
-        self.git("push", "origin", "v0.1.0")
-        self.original_tag = self.git("rev-parse", "refs/tags/v0.1.0").stdout.strip()
-        (self.checkout / "releases/v0.1.0.md").write_text("Updated release notes\n")
-        self.git("commit", "-am", "Update notes")
-        self.git("push", "origin", "main")
+
+    @staticmethod
+    def ruleset(rules=("update", "deletion"), include=("refs/tags/v*",), exclude=(), bypass=()):
+        return json.dumps({"id": 7, "conditions": {"ref_name": {"include": include, "exclude": exclude}},
+                           "bypass_actors": bypass, "rules": [{"type": name} for name in rules]})
 
     def git(self, *arguments):
         return subprocess.run(["git", *arguments], cwd=self.checkout, env=self.env,
@@ -70,49 +72,50 @@ esac
                               capture_output=True, text=True, timeout=10)
 
     def remote_tag(self):
-        return self.git("ls-remote", "origin", "refs/tags/v0.1.0").stdout.split()[0]
+        found = self.git("ls-remote", "origin", "refs/tags/v0.1.0").stdout.split()
+        return found[0] if found else None
 
-    def test_explicit_draft_retry_dispatches_main(self):
-        result = self.release("true", "--replace-unpublished-tag")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotEqual(self.remote_tag(), self.original_tag)
-        self.assertEqual(self.git("rev-parse", "v0.1.0^{commit}").stdout,
-                         self.git("rev-parse", "HEAD").stdout)
-        self.assertEqual((self.root / "dispatch").read_text(),
-                         "workflow run appimage.yml --ref main -f release_tag=v0.1.0\n")
-
-    def test_published_release_cannot_move_tag(self):
-        result = self.release("false", "--replace-unpublished-tag")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.remote_tag(), self.original_tag)
+    def assert_nothing_happens(self, message, tag=None, state="", **environment):
+        result = self.release(state, **environment)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(self.remote_tag(), tag)
         self.assertFalse((self.root / "dispatch").exists())
 
-    def test_retry_before_draft_exists(self):
-        result = self.release("", "--replace-unpublished-tag")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotEqual(self.remote_tag(), self.original_tag)
-        self.assertTrue((self.root / "dispatch").exists())
+    def test_a_release_tags_main_and_dispatches(self):
+        for state in ("", "true"):
+            with self.subTest(draft=state):
+                result = self.release(state)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.git("rev-parse", "v0.1.0^{commit}").stdout, self.git("rev-parse", "HEAD").stdout)
+                self.assertEqual(self.git("rev-parse", "v0.1.0").stdout.strip(), self.remote_tag())
+                self.assertEqual((self.root / "dispatch").read_text(),
+                                 "workflow run appimage.yml --ref main -f release_tag=v0.1.0\n")
+                self.git("push", "origin", ":refs/tags/v0.1.0")
+                self.git("tag", "-d", "v0.1.0")
 
-    def test_draft_requires_explicit_retry(self):
-        result = self.release("true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.remote_tag(), self.original_tag)
-        self.assertFalse((self.root / "dispatch").exists())
+    def test_a_tag_is_never_moved(self):
+        self.git("tag", "-a", "v0.1.0", "-m", "Initial tag")
+        self.git("push", "origin", "v0.1.0")
+        tag = self.remote_tag()
+        self.git("commit", "--allow-empty", "-m", "Fix")
+        self.git("push", "origin", "main")
+        self.git("tag", "-d", "v0.1.0")
+        self.assert_nothing_happens("v0.1.0 exists", tag, state="true")
 
-    def test_a_run_that_has_not_ended_keeps_the_tag(self):
-        for problem in ({"ACTIVE_RUN": "https://example.invalid/runs/1"}, {"RUNS_FAIL": "1"}):
+    def test_a_published_release_is_not_repeated(self):
+        self.assert_nothing_happens("published already", state="false")
+
+    def test_an_unreadable_answer_prevents_the_release(self):
+        self.assert_nothing_happens("the releases could not be read", RELEASE_API_FAIL="1")
+        self.assert_nothing_happens("the rulesets could not be read", RULESETS_FAIL="1")
+
+    def test_the_tags_must_be_protected(self):
+        self.assert_nothing_happens("no active ruleset", ENFORCEMENT="disabled")
+        for problem in ({"rules": ["update"]}, {"rules": ["deletion"]}, {"include": ["refs/tags/w*"]},
+                        {"exclude": ["refs/tags/v0*"]}, {"bypass": [{"actor_type": "RepositoryRole"}]}):
             with self.subTest(**problem):
-                result = self.release("true", "--replace-unpublished-tag", **problem)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(problem.get("ACTIVE_RUN", "could not be read"), result.stderr)
-                self.assertEqual(self.remote_tag(), self.original_tag)
-                self.assertFalse((self.root / "dispatch").exists())
-
-    def test_api_failure_cannot_move_tag(self):
-        result = self.release("", "--replace-unpublished-tag", RELEASE_API_FAIL="1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.remote_tag(), self.original_tag)
-        self.assertFalse((self.root / "dispatch").exists())
+                self.assert_nothing_happens("no active ruleset", RULESET=self.ruleset(**problem))
 
 
 class PublishTest(unittest.TestCase):

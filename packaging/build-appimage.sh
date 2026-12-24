@@ -47,7 +47,7 @@ apt-get install -y -qq --no-install-recommends build-essential dpkg-dev cmake ni
     python3 python3-venv python3-gi gir1.2-glib-2.0 patchelf file desktop-file-utils squashfs-tools \
     libwayland-dev wayland-protocols libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libcli11-dev libdrm-dev \
     libfontconfig1-dev libdbus-1-3 libjemalloc-dev libgmp-dev libmpfr-dev libxml2-dev libicu-dev \
-    wl-clipboard bash coreutils util-linux procps > "$work/apt.log"
+    wl-clipboard bash coreutils util-linux procps jq > "$work/apt.log"
 
 step "Qt $qt_version"
 qt="$cache/Qt/$qt_version/gcc_64"

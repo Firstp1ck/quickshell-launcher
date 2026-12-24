@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags the current origin/main and starts the release workflow: release.sh <vX.Y.Z> [--replace-unpublished-tag]
+# Tags the current origin/main and starts the release workflow: release.sh <vX.Y.Z>
+# A tag is never moved. If a release fails for a reason in the source, the next version is released instead.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 fail() { echo "release: $1" >&2; exit 1; }
@@ -16,17 +17,18 @@ case $release_state in
     '' | true) ;;
     *) fail "$tag is published already and is never replaced" ;;
 esac
-if git show-ref --verify --quiet "refs/tags/$tag"; then
-    [[ ${2:-} == --replace-unpublished-tag ]] || fail "$tag exists; look at its workflow run instead of moving it"
-    # A run that is under way was started for the commit the tag points to now.
-    active=$(gh api --paginate "repos/{owner}/{repo}/actions/workflows/appimage.yml/runs" \
-        --jq '.workflow_runs[] | select(.status != "completed") | .html_url') || fail 'the workflow runs could not be read'
-    [[ -z $active ]] || fail "a run of the workflow has not ended; cancel it or wait for it, then try again: $active"
-    old_tag=$(git rev-parse "refs/tags/$tag")
-    git tag -f -a "$tag" -m "Quickshell Launcher $version"
-    git push --force-with-lease="refs/tags/$tag:$old_tag" origin "refs/tags/$tag"
-else
-    git tag -a "$tag" -m "Quickshell Launcher $version"
-    git push origin "refs/tags/$tag"
-fi
+git show-ref --verify --quiet "refs/tags/$tag" && fail "$tag exists; look at its workflow run"
+# Without this rule the tag could move while its files are being published, and they would belong to another commit.
+rulesets=$(gh api --paginate "repos/{owner}/{repo}/rulesets" \
+    --jq '.[] | select(.target == "tag" and .enforcement == "active") | .id') || fail 'the rulesets could not be read'
+protected=
+for ruleset in $rulesets; do
+    protected=$(gh api "repos/{owner}/{repo}/rulesets/$ruleset" --jq 'select((.conditions.ref_name.include | index("refs/tags/v*"))
+        and .conditions.ref_name.exclude == [] and .bypass_actors == []
+        and ([.rules[].type] | index("update") and index("deletion"))) | .id') || fail 'a ruleset could not be read'
+    [[ -z $protected ]] || break
+done
+[[ -n $protected ]] || fail 'no active ruleset keeps the tags v* from being moved and deleted; see RELEASING.md'
+git tag -a "$tag" -m "Quickshell Launcher $version"
+git push origin "refs/tags/$tag"
 gh workflow run appimage.yml --ref main -f "release_tag=$tag"
