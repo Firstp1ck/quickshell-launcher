@@ -529,7 +529,8 @@ class UseTest(LiveTestCase):
     def test_files(self):
         self.open_launcher()
         self.enter_menu("files")
-        self.assertEqual(self.type("budget"), 1)
+        # With the folder, because "budget" alone also matches some random names of the session directory.
+        self.assertEqual(self.type("sub/budget"), 1)
         self.evidence("files")
         self.session.press("Return")
         self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "sub/budget.txt")])
