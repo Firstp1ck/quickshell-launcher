@@ -1020,11 +1020,16 @@ def discover_repositories(cancelled, root=None):
         stop_process(process)
 
 
+_GITHUB_SPLIT = re.compile(r"/github/", re.IGNORECASE)
+
+
 def repository_suggestions(paths, query, cancelled=None):
+    home = str(Path.home())
+    home_prefix = home + "/"
     rows = []
     for path in paths:
-        label = re.split(r"/github/", path, maxsplit=1, flags=re.IGNORECASE)
-        name = label[1] if len(label) > 1 else os.path.relpath(path, Path.home()) if path.startswith(str(Path.home()) + "/") else path
+        label = _GITHUB_SPLIT.split(path, maxsplit=1)
+        name = label[1] if len(label) > 1 else os.path.relpath(path, home) if path.startswith(home_prefix) else path
         rows.append(Suggestion("repo", name, path, path))
     return filter_suggestions(rows, query, cancelled, [f"{row.title} {row.value}" for row in rows])
 
