@@ -83,6 +83,8 @@ When the path of a file row no longer exists, the helper sends `changed` for `fi
 
 The window was hidden. The helper cancels the session's queries and its repository scan, and drops data it held only for the session, including clipboard previews.
 
+A quick action of this session whose `close` effect was written starts now. The helper waits at most 2 s for the request; an `open` of a newer session counts like it, because the interface hides the window of the old session first. If neither arrives in time, the helper does not run the action and says so in a desktop notification: the window may still be on screen, and the user chose the action for a screen without it.
+
 ### `trace`
 
 ```json
@@ -165,7 +167,7 @@ The answer to `activate`.
 | --- | --- |
 | `mode` | Pushes the current `(mode, text, placeholder, back)` and enters `mode` with `text`, `placeholder` and the `back` label. The helper has already recorded the use of the menu. |
 | `text` | Replaces the text field with `text`, cursor at the end, and queries again, also when `text` equals what the field already holds. |
-| `close` | Hides the window. The action has been started or handed to its adapter. For a quick action the helper writes this event first and then starts a detached child that waits 0.2 s before it runs the command, so the window is gone when a screenshot or picker starts. |
+| `close` | Hides the window. The action has been started or handed to its adapter. A quick action is the exception: the helper writes this event first and starts nothing until the interface has told it that the window is hidden (see the `close` request). Then it starts a detached child that waits 0.2 s before it runs the command, so the window is gone when a screenshot or picker starts. |
 | `error` | Stays open and shows `message` in the status line as an error, until the user changes the text or the mode. A refresh of the rows does not end it. |
 | `none` | Nothing. |
 
