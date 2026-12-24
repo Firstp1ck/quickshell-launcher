@@ -44,6 +44,15 @@
 - Type while the search restarts: the helper stops, close and reopen, type at once; the rows for the new text appear when the search is back.
 - Recover after the search stopped three times: reopen after "Search is unavailable", search an application, press Enter; the search runs again and the application starts.
 - Search files when no index can be built: name a folder that does not exist in the search roots, open the launcher and type a file name; the list says that file suggestions are unavailable and why, and works again after the roots are corrected and the launcher is reopened.
+- Open one of two folders whose names differ only in spaces: select it, press Tab, then Enter; the folder that was selected opens.
+- Copy a clipboard entry that the tracker replaced meanwhile: select an entry, the tracker stores another text under its number, press Enter; the shown text is copied or the launcher says that the entry changed, and nothing else is copied.
+- Convert between two cached currencies while a third is missing: without a network and with a cache that lacks one currency, convert between two others; the result is labelled as offline cache and copied.
+- Open a file that came back: press Enter on a deleted file and read the error, restore the file, change the search; the file is listed again, the error is gone and Enter opens it.
+- Search again after a monitor disappeared: the output of the open launcher is removed; open the launcher on a remaining output and search; the window is usable there.
+- Search a large rebuilt index: after the index was built again over several thousand files, narrow a broad query to a deep path with non-ASCII letters, press Enter; that file opens.
+- Follow a query while the index is built: type a broad query during the build, read "Building file suggestions…", narrow it; the rows of the newest text appear by themselves.
+- Leave during a build or scan and come back: close the launcher while the file index or the repository list is built, reopen it and search; nothing old runs and the result of the new search opens.
+- Type while the search is slow: the helper does not answer, change the text and press Enter, wait; the old rows do nothing and the row of the new text runs once the search answers.
 
 ## Workflows tested
 
@@ -88,12 +97,20 @@
 | Type while the search restarts | PASS |
 | Recover after the search stopped three times | PASS |
 | Search files when no index can be built | PASS |
+| Open one of two folders whose names differ only in spaces | FAIL |
+| Copy a clipboard entry that the tracker replaced meanwhile | FAIL |
+| Convert between two cached currencies while a third is missing | FAIL |
+| Open a file that came back | FAIL |
+| Search again after a monitor disappeared | PASS |
+| Search a large rebuilt index | PASS |
+| Follow a query while the index is built | PASS |
+| Leave during a build or scan and come back | PASS |
+| Type while the search is slow | PASS |
 
 ## Potential workflows
 
 - Fetch a missing rate with a network and see the result appear in place.
-- Watch "Building file suggestions…" and follow a query while the index is built.
-- Close the launcher while an index, repository or rate job runs, reopen it and continue the same task.
+- Close the launcher while a rate download runs, reopen it and convert again.
 - Double-click a row of a submenu; the second click must not activate the row that replaces it.
 - Read the full text of a cut-off row in its tooltip, also on a small screen.
 - Open the launcher on the monitor under the pointer with the key combination.

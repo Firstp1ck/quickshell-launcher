@@ -337,6 +337,23 @@ Recheck by the original finder (the same Sol thread, a new nested session) on `2
 
 Blocked or not run, as in round 1: everything with the pointer, a successful rate download, a build or scan seen in flight, real effects, input methods. Questions the reviewer raised, answered by the orchestrator without a change, for the user to overrule: applications removed during an opening stay listed until the next one (the list is read per opening; a real start of a removed entry reports an error); a clipboard database that disappears has no wording of its own; `1,5 kg to g` with a decimal comma gives no result in the session's English locale; an index rebuilt by another program during an opening is not announced unless the helper waits for it.
 
+### Exploratory GUI review, round 3: a fresh GPT Sol reviewer, high, on `924806f`
+
+Outcome: FAIL, four findings, confidence 93/100. This was the last fresh round of the budget of three. The reviewer got no verdicts of the earlier rounds. Of the 42 workflows of the catalog 35 passed in every pass, five held one failed pass each, two need the pointer. New routes that passed: a search after the output of the open launcher disappeared, a rebuilt index of 4,096 files with a deep Unicode path, leaving during an index build or a repository scan and coming back (both seen in flight with a four-second `fd` delay), a local file in place of the rate provider (fetch, failed fetch, retry), and 36 warm searches in a row with one resident instance. Report and evidence: `/mnt/SSD_NVME_4TB/Development/quickshell-launcher-review/round-3/`.
+
+The orchestrator read the code for each finding before deciding.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| F1 | Two folders whose names differ only in the number of spaces: Tab on the one with two spaces fills its exact path, the new list then selects the other folder first, and Enter opens that one (3 of 3). | Accepted. Tab puts the path into the field and the field is searched again; `fzf` reads spaces as separators of words, so both folders match and the shorter one ranks first. The help line says "Tab completes, Enter opens". |
+| F2 | A clipboard row still shows `meeting at ten`; the tracker has meanwhile stored another text under the same number; Enter copies the other text and closes (3 of 3, also with a replaced database). | Accepted. The row carries only the number of the entry and `clipboard_text()` reads whatever stands under it now. SQLite gives the number of a deleted newest entry to the next one, so a tracker need not rewrite rows for this to happen. |
+| F3 | A rate cache without CHF: `10 GBP to EUR` offers only a fetch although both rates are cached; without USD instead, CHF to EUR works with the offline label (3 of 3). | Accepted. `validate_rates()` demands CHF, and `read_rate_cache()` drops the whole cache without it. The check is meant for a download that came in cut short; for a cache it makes one missing currency behave unlike every other. No provider leaves CHF out today, so the reach is small. |
+| F4 | After the error for a deleted file the file comes back at its path; the next search lists, selects and opens it while the status line still says "This path no longer exists and is no longer suggested" (3 of 3). | Accepted. The notice of a failed activation stays until the mode changes; the repair of GUI-01 kept it on purpose through the refresh of the list, but nothing ends it when the user types on. |
+
+Questions the reviewer raised, answered by the orchestrator without a change, for the user to overrule: a file name with a line break shows in the field without the break and with a cut-off title, while the opened path is exact (the field has one line); a missing clipboard database reads "copy some text first" (as in round 2); a loose quick-action query such as `mute` also lists Restart and Shut down below the two mute rows (all actions are searchable by design and `fzf` matches loosely; power actions run at one press, which is among the decisions for the user).
+
+Blocked or not run, as before: everything with the pointer, input methods, real effects, a real provider.
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.
