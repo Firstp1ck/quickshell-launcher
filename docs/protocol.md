@@ -203,6 +203,8 @@ Environment variables read by the helper and the command-line tool. They exist f
 | `LAUNCHER_ECB_URL=<url>` | Replaces the fallback source. |
 | `LAUNCHER_REPO_ROOT=<directory>` | The repository scan starts here instead of `/`. |
 
+One adapter belongs to the interface. With `LAUNCHER_TRACE` set, the IPC function `snapshot` of the target `launcher` answers one JSON object with what the window shows: `session`, `gen`, `mode`, `text` (the MD5 hash of the typed text, never the text), `rows` (their number), `selected`, `waiting`, `status` (the text of the status line) and `focused` (whether keys reach the window). Without the variable it answers an empty string. The live tests wait on it before they send a key.
+
 All data locations follow `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` and `XDG_DATA_DIRS`, so a test isolates the helper by pointing these at a temporary directory.
 
 ## Privacy

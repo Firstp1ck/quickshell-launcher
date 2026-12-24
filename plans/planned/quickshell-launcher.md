@@ -249,6 +249,28 @@ Verdict: acceptable after fixes, confidence 96/100. Sol ran the 122 offscreen ch
 | I8 | A start that times out can leave a detached instance that is not registered yet; a retry then starts a second one. | Accepted: a failed start ends what it started before the lock is released. |
 | I9 | A long tooltip near the bottom covers its own row and the status line (reproduced in the 480 × 360 render). | Accepted. |
 
+Fixes merged at `770e651` (worker commits `348c9f8`..`cc879ef`; scope checked and diff read by the orchestrator; on the merged tree 269 unit tests, 146 offscreen interface tests, lint and three live runs in a row pass; the worker ran ten live runs without a failure). Deviations: I6 uses Tab on a web-search row, because the helper gives every application a completion; the live tests read a new IPC function `snapshot`, which answers only with `LAUNCHER_TRACE` set and gives the typed text only as a hash (now in the protocol). Side effects to settle in the next fix batch: entering a submenu shows an empty list during the 100 ms typing pause; in a 480 × 360 window a very long tooltip above the last row covers the search field (accepted: its own row and the status line stay readable). The worker ran `git checkout` and `git reset` once each on its own uncommitted edits, against the rules; nothing was lost.
+
+### Interface and lifecycle, edge-case search: Gemini Neon, high, on `db267bb`
+
+Advisory, self-reported confidence 92/100; N1–N6 reproduced by Neon offscreen or against the wrapper with a fake or isolated `qs`, the rest inferred. Each was checked against the code by the orchestrator.
+
+| # | Finding | Decision |
+| --- | --- | --- |
+| N1 | A right-click in the search field opens Qt's own context menu (unstyled), which takes the keyboard; after hide and reopen typing is dead until a click. | Accepted: the field has no context menu. |
+| N2 | `stop` cannot end an instance that hangs or is still loading: it asks for the state first and gives up. | Accepted: `stop` always asks `qs` to end the instance and then waits for it to be gone. |
+| N3 | A monitor name that starts with `-` is read by `qs ipc call` as an option. | Accepted: `--` before the arguments. |
+| N4 | An activation still running from an earlier mode blocks Enter in the new mode, and its late error replaces the new mode's status line. | Accepted. |
+| N5 | `show()` while shown keeps the "Updating suggestions…" state and timing points of the earlier session. | Accepted. |
+| N6 | A pasted text with line breaks keeps them in the one-line field; searches and calculations then fail. | Accepted: line breaks become spaces. |
+| N7 | Holding Escape repeats through the menus and closes the launcher. | Accepted: a repeated Escape is ignored, as for Enter and Tab. |
+| N8 | A completion by click does not start the click guard, so a slow double-click activates the row that replaces it. | Accepted. |
+| N9 | The benchmark does not wait for background jobs (application listing per opening, repository scan), so some measures depend on order and load, and a late `changed` event can be mistaken for a key's query. | Accepted: fixed before the measured phase. |
+| N10 | A bare `dofile()` in `hyprland.lua` stops the whole configuration when the checkout is missing; the snippet does not escape quotes and matches the namespace unanchored. | Accepted: `pcall`, quoting, anchored match. |
+| N11 | A helper line that is valid JSON but no object throws in `receive`; a `ready` read after the process ended would mark a dead helper as running. | Accepted as a guard at the boundary. |
+
+Performance candidates Neon named for the measured phase, none applied: query at once on mode changes, Back and completions (applied in the fix batch for a different reason: the empty list after a mode change); no or a shorter typing pause in fast modes; `Theme` as a singleton, cached icon paths and reused row delegates; `step()` without building two arrays per key; fewer processes in the wrapper's warm path and a finer poll at start.
+
 ### Backend core (wave 1a), round 1: GPT Astra, high, on `912b57c`
 
 Verdict: acceptable after fixes, confidence 97/100. Seven findings, each reproduced by the reviewer, all accepted and given to one Opus fix worker.
