@@ -1,12 +1,12 @@
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from decimal import Decimal
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -18,13 +18,18 @@ from unittest import mock
 from backend import engine
 from backend.actions import RecordingActions, actions_from_environment
 from backend.engine import SearchEngine, Suggestion, carry_out, decide
-from tests.support import (PROJECT, STUBBORN_PROGRAM, LauncherTestCase, clipboard_database, ecb_source,
-                           file_index, rate_cache, rate_source, recent_files, wait_until, write_text)
+from tests.support import (PROJECT, STUBBORN_PROGRAM, LauncherTestCase, clipboard_database, directory_contents,
+                           ecb_source, file_index, rate_cache, rate_source, recent_files, wait_until, write_text)
 
 
 MENUS = {"files", "web", "conversions", "calculator", "clipboard", "repos", "quick-actions"}
 POPULAR = ["CHF", "EUR", "USD", "GBP", "JPY", "CAD", "AUD", "CNY", "INR",
            "AED", "SAR", "TWD", "KRW", "VND", "RUB", "SGD"]
+
+
+# Never reads its input, which is far larger than a pipe holds.
+SLOW_PROGRAM = STUBBORN_PROGRAM.replace("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n", "")
+LARGE_VALUES = [f"{number} " + "a" * 1000 for number in range(4000)]
 
 
 class EngineTestCase(LauncherTestCase):
@@ -101,6 +106,29 @@ class MenuOrderTests(EngineTestCase):
         self.assertEqual({row.value for row in self.rows("main")}, MENUS)
         engine.record_submenu_use("web")
         self.assertEqual(self.rows("main")[0].value, "web")
+
+    def test_history_in_the_directory_of_the_wofi_launcher_is_never_changed(self):
+        write_text(self.wofi_state / "submenu-usage.json", '{"web": 5}')
+        write_text(self.wofi_state / "path-history.json", '{"/etc/hosts": 7}')
+        self.state.symlink_to(self.wofi_state)
+        before = directory_contents(self.wofi_state)
+        for record, value in ((engine.record_submenu_use, "files"), (engine.record_path_use, "/etc/passwd")):
+            with self.subTest(record=record.__name__):
+                with self.assertRaisesRegex(OSError, re.escape(str(self.state))):
+                    record(value)
+                self.assertEqual(directory_contents(self.wofi_state), before)
+
+    def test_caches_in_the_directory_of_the_wofi_launcher_are_never_changed(self):
+        file_index(self.wofi_cache, ["/old"], [self.home])
+        self.cache.symlink_to(self.wofi_cache)
+        before = directory_contents(self.wofi_cache)
+        del os.environ["LAUNCHER_OFFLINE"]
+        os.environ["LAUNCHER_RATE_URLS"] = rate_source(self.root / "rates.json", engine.CURRENCIES)
+        for write in (engine.exchange_rates, engine.refresh_file_index,
+                      lambda: engine.discover_repositories(threading.Event())):
+            with self.assertRaisesRegex(OSError, re.escape(str(self.cache))):
+                write()
+            self.assertEqual(directory_contents(self.wofi_cache), before)
 
     def test_processes_updating_the_path_history_lose_no_entry(self):
         code = """
@@ -221,6 +249,23 @@ class FileTests(EngineTestCase):
         file_index(self.cache, [], ["/elsewhere"])
         self.assertTrue(engine.index_needs_refresh())
 
+    def test_index_that_vanishes_during_the_check_needs_a_refresh(self):
+        file_index(self.cache, [], [self.home])
+        is_current = engine.index_is_current
+
+        def vanishing():
+            current = is_current()
+            (self.cache / "files.index").unlink()
+            return current
+
+        with mock.patch.object(engine, "index_is_current", vanishing):
+            self.assertIs(engine.index_needs_refresh(), True)
+
+    def test_index_from_the_future_needs_a_refresh(self):
+        file_index(self.cache, [], [self.home])
+        os.utime(self.cache / "files.index", (time.time() + 3600,) * 2)
+        self.assertTrue(engine.index_needs_refresh())
+
     def test_second_index_build_does_not_wait_for_the_first(self):
         with engine.open_lock(self.cache / "files.lock") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -247,7 +292,7 @@ class CalculatorTests(EngineTestCase):
     def test_sine_is_one_with_the_precision_qalc_prints(self):
         # qalc marks the approximate result with trailing zeros, as in the Wofi launcher.
         row = self.only("calculator", "sin(pi/2)")
-        self.assertEqual((row.kind, Decimal(row.value)), ("copy", 1))
+        self.assertEqual((row.kind, row.value), ("copy", "1.00000000000"))
 
     def test_incomplete_invalid_and_rejected_input_only_gives_a_message(self):
         for expression in ("6*", "sqrt(", "sqrt()", "hello", "().__class__", "pi.real", "sqrt(x=4)", "open(1)",
@@ -403,6 +448,15 @@ class RateTests(EngineTestCase):
                 self.store_rates(codes, fetched_at=time.time() - age)
                 self.assertEqual(engine.exchange_rates(force=force)[1], status)
 
+    def test_unusable_download_time_counts_as_old(self):
+        for value in ({}, [], None, "yesterday", True, float("nan"), float("inf"), 10 ** 400):
+            with self.subTest(fetched_at=str(value)[:20]):
+                self.store_rates(fetched_at=value)
+                self.assertEqual(engine.exchange_rates()[1], "offline cache")
+        os.environ["LAUNCHER_RATE_URLS"] = rate_source(self.root / "rates.json", engine.CURRENCIES)
+        self.assertEqual(engine.exchange_rates()[1], "")
+        self.assertEqual(engine.exchange_rates()[1], "cached")
+
     def test_default_sources_and_scan_root(self):
         for name in ("LAUNCHER_RATE_URLS", "LAUNCHER_ECB_URL", "LAUNCHER_REPO_ROOT"):
             del os.environ[name]
@@ -426,7 +480,8 @@ class ClipboardTests(EngineTestCase):
         self.database("a\n  b\tc " + "x" * 300 + " needle")
         row, = self.rows("clipboard")
         self.assertEqual(row.title, "a b c " + "x" * 174)
-        self.assertEqual(len(self.rows("clipboard", "needle")), 1)
+        found = self.only("clipboard", "needle")
+        self.assertEqual((found.kind, found.value), ("clipboard", "1"))
 
     def test_text_is_returned_byte_for_byte(self):
         text = "  line one\r\nline two ü\0\n\n"
@@ -666,23 +721,28 @@ class ChildProcessTests(EngineTestCase):
     """Programs that ignore SIGTERM are still ended, reaped and stripped of their pipes."""
 
     @contextmanager
-    def cancelled_once_running(self):
+    def cancelled_once_running(self, limit=2):
         descriptors = len(os.listdir("/proc/self/fd"))
         cancelled = threading.Event()
         pid_file = self.capture / "pid"
         started = []
+        cancelled_at = []
 
         def cancel():
             wait_until(pid_file.exists)
             started.append(int(pid_file.read_text()))
+            cancelled_at.append(time.monotonic())
             cancelled.set()
 
         canceller = threading.Thread(target=cancel)
         canceller.start()
-        begin = time.monotonic()
         yield cancelled
+        returned = time.monotonic()
         canceller.join()
-        self.assertLess(time.monotonic() - begin, 5)
+        # The child ignores SIGTERM, so stopping it takes the full second of grace. A search
+        # that only ends at its own deadline returns three to four seconds after its start.
+        self.assertGreater(returned, cancelled_at[0], "the call ended before it was cancelled")
+        self.assertLess(returned - cancelled_at[0], limit)
         self.assertFalse(Path(f"/proc/{started[0]}").exists(), "the child still exists, at least as a zombie")
         self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
 
@@ -691,6 +751,31 @@ class ChildProcessTests(EngineTestCase):
         file_index(self.cache, ["/a"], [self.home])
         with self.cancelled_once_running() as cancelled:
             self.assertEqual(engine.fuzzy_matches("a", path=self.cache / "files.index", cancelled=cancelled), [])
+
+    def test_cancelled_search_while_the_input_is_written(self):
+        self.fake_programs("fzf", script=SLOW_PROGRAM)
+        with self.cancelled_once_running(limit=1) as cancelled:
+            self.assertEqual(engine.fuzzy_matches("a", values=LARGE_VALUES, cancelled=cancelled), [])
+
+    def test_deadline_covers_the_input_of_a_search(self):
+        self.fake_programs("fzf", script=SLOW_PROGRAM)
+        started = time.monotonic()
+        self.assertEqual(engine.fuzzy_matches("a", values=LARGE_VALUES), [])
+        self.assertLess(time.monotonic() - started, 4.5)
+
+    def test_search_program_that_exits_early_finds_nothing(self):
+        self.fake_programs("fzf", script=f"#!{sys.executable} -B\nraise SystemExit(2)\n")
+        self.assertEqual(engine.fuzzy_matches("a", values=LARGE_VALUES), [])
+
+    def test_large_input_gives_the_matches_of_fzf_in_its_order(self):
+        values = [f"{'x' * 60}{number} {'ne edle' if number % 1000 else 'needle' + 'y' * (number // 1000)}"
+                  for number in range(50_000)]
+        expected = subprocess.run(["fzf", "--read0", "--print0", "--filter", "needle", "--delimiter=\\t", "--nth=1"],
+                                  input="\0".join(values) + "\0", capture_output=True, text=True, timeout=30,
+                                  env={**os.environ, "FZF_DEFAULT_OPTS": ""}).stdout.split("\0")[:-1]
+        self.assertGreater(len(expected), 20)
+        self.assertEqual(engine.fuzzy_matches("needle", values=values), expected[:20])
+        self.assertEqual(engine.fuzzy_matches("needle", values=values, limit=len(values)), expected)
 
     def test_cancelled_calculation(self):
         self.fake_programs("qalc", script=STUBBORN_PROGRAM)

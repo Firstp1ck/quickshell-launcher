@@ -36,6 +36,17 @@ class Paths:
     waybar_script: Path
     power_script: Path
 
+    def shared_with_wofi(self, directory):
+        """Tell whether a directory is, contains or lies inside one of the Wofi launcher's, links resolved."""
+        directory = directory.resolve()
+        return any(directory.is_relative_to(other) or other.is_relative_to(directory)
+                   for other in (self.wofi_cache.resolve(), self.wofi_state.resolve()))
+
+    def require_own_directory(self, directory):
+        """Raise OSError instead of letting a write reach the Wofi launcher's files."""
+        if self.shared_with_wofi(directory):
+            raise OSError(f"{directory} is shared with the Wofi launcher; nothing was written")
+
 
 def _base_directory(variable, default):
     # The XDG specification declares empty and relative values invalid.
