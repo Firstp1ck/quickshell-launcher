@@ -20,7 +20,7 @@ All images are offscreen renders of the real interface with made-up data.
 
 You need x86-64 Linux with glibc 2.39 or newer, a Wayland compositor with layer-shell support, OpenGL drivers, `bash`, `grep` and `util-linux`. Only Hyprland is tested. The AppImage bundles Quickshell 0.3.2, Qt 6.12.1, Python 3.12 with PyGObject, `fzf`, `fd`, `qalc`, `wl-copy` and the interface font. Your system provides `xdg-open`, your terminal and any programs that quick actions start.
 
-Download `Quickshell_Launcher-0.1.0-x86_64.AppImage` and its `.sha256` file from the releases. Skip the large `.tar` file unless you need dependency sources. In the download folder, run:
+Download `Quickshell_Launcher-0.1.0-x86_64.AppImage` and its `.sha256` file from the [latest release](https://github.com/Firstp1ck/quickshell-launcher/releases/latest). Skip the large `.tar` file unless you need dependency sources. In the download folder, run:
 
 ```bash
 sha256sum -c Quickshell_Launcher-0.1.0-x86_64.AppImage.sha256

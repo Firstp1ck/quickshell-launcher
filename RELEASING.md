@@ -4,6 +4,8 @@ A release has the version in `backend/version.py`, a matching tag `vX.Y.Z` and n
 
 ## Build and test on your computer
 
+This is optional before a release, because GitHub runs the same build and tests. It helps when you change the packaging or look for the cause of a failed build.
+
 You need Docker. The build runs in an Ubuntu 24.04 container and writes to `build/dist/`. With `RUN_TESTS=1` it also runs the Python tests with the bundled programs and the QML tests without a window. The nested Hyprland tests do not run there. They are part of `./dev.sh check`, which is a separate step before a release. The first build downloads about 1 GB.
 
 ```bash
@@ -39,9 +41,9 @@ EOF
 ```
 
 1. Update the version, the documentation and the release notes. Update the file names in the README and the notes, and name what was not tested on a real desktop.
-2. Run `./dev.sh check`, then build and test the AppImage as described above. Review `ubuntu-packages.json` and the notices in the AppImage, and `packaging/THIRD_PARTY.md` when something new is bundled.
+2. Run `./dev.sh check` on your computer. It includes the nested Hyprland tests, which GitHub does not run.
 3. Merge the candidate into `main` and push it.
-4. Run the workflow once without a release: `gh workflow run appimage.yml --ref main`. It builds and tests the AppImage on GitHub and publishes nothing. A problem found here costs no version number.
+4. Run the workflow once without a release: `gh workflow run appimage.yml --ref main`. It builds and tests the AppImage on GitHub and publishes nothing. Continue only when this run has passed. A problem found here costs no version number. Download the build artifact of the run, and review `ubuntu-packages.json` and the notices in its AppImage. Review `packaging/THIRD_PARTY.md` too when something new is bundled.
 5. From a clean checkout of that commit, run:
 
    ```bash
