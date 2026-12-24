@@ -350,6 +350,24 @@ class InstallTest(BundleTestCase):
         self.succeed("--install")
         self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
 
+    def test_an_undo_that_is_cut_off_keeps_a_working_command(self):
+        self.installed_before()
+        # The first swap is the update, the second one its undoing.
+        for swap in (1, 2):
+            with self.subTest(swap=swap):
+                self.install_with(f"""before_command = lambda: fail()
+swap, count = install.exchange, [0]
+def swap_and_end(first, second):
+    done = swap(first, second)
+    count[0] += 1
+    if count[0] == {swap}:
+        os._exit(9)
+    return done
+install.exchange = swap_and_end""")
+                self.assertEqual(self.succeed("--version", program=self.command), f"{__version__}\n")
+        self.succeed("--install")
+        self.assertEqual([path.name for path in self.data.iterdir()], ["app"])
+
     def test_no_launcher_starts_during_the_swap(self):
         self.installed_before()
         problem = ("import subprocess; before_command = lambda: print(subprocess.run(['flock', '-n', "

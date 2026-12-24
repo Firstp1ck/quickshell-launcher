@@ -273,6 +273,8 @@ def put_back(app, staged, new):
     """Undo `put_in_place`, wherever it stopped. `new` is the result of stat for the new copy."""
     if exists(app) and os.path.samestat(app.stat(), new):
         if exists(staged / "new"):
+            if exchange(staged / "new", app):
+                return
             # Under this name `recover` brings it back if this ends between the next two steps.
             (staged / "new").rename(staged / "old")
         app.rename(staged / "failed")
