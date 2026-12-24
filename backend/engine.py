@@ -199,14 +199,14 @@ def stop_process(process):
                 pass
 
 
-def run_process(args, *, timeout, cancelled=None, **options):
+def run_process(args, *, timeout, cancelled=None, input=None, **options):
     """subprocess.run with a deadline that also ends the child, returning None, on cancellation."""
-    process = subprocess.Popen(args, stdin=subprocess.DEVNULL, **options)
+    process = subprocess.Popen(args, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE, **options)
     try:
         deadline = time.monotonic() + timeout
         while cancelled is None or not cancelled.is_set():
             try:
-                stdout, stderr = process.communicate(timeout=0.05)
+                stdout, stderr = process.communicate(input, timeout=0.05)
                 return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= deadline:
@@ -274,16 +274,16 @@ def qalc_batch(expressions, cancelled=None):
     if not shutil.which("qalc"):
         raise ValueError("Math and unit conversions require qalc (Qalculate)")
     with tempfile.TemporaryDirectory(prefix="wofi-qalc-") as config:
-        batch = Path(config) / "batch.qalc"
-        batch.write_text("".join(f"{expression}\n{_QALC_SENTINEL_IN}\n" for expression in expressions), encoding="utf-8")
         env = {**os.environ, "LC_ALL": "C.UTF-8", "HOME": config,
                "XDG_CONFIG_HOME": config, "XDG_DATA_HOME": config,
                "XDG_CACHE_HOME": config}
-        response = run_process([*_qalc_args(), "-f", str(batch)], timeout=3, cancelled=cancelled,
+        # Over its input, so that nothing the user typed is written to a file.
+        batch = "".join(f"{expression}\n{_QALC_SENTINEL_IN}\n" for expression in expressions)
+        response = run_process([*_qalc_args(), "-f", "-"], timeout=3, cancelled=cancelled, input=batch,
                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     if response is None:
         raise ValueError("Calculation cancelled")
-    if response.stderr.strip():
+    if response.returncode or response.stderr.strip():
         error = ValueError("Could not calculate this expression; check the syntax and units")
         return [(None, error) for _ in expressions]
     blocks, current, current_size = [], [], 0

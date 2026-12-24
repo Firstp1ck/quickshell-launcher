@@ -1041,6 +1041,14 @@ class ChildProcessTests(EngineTestCase):
         self.assertIsInstance(outcomes[1][1], ValueError)
         self.assertEqual(outcomes[2], ("50 °F", None))
 
+    def test_qalc_batch_gets_the_expressions_over_its_input_and_not_in_a_file(self):
+        with mock.patch.object(engine, "run_process", wraps=engine.run_process) as run:
+            self.assertEqual(engine.qalc_batch(["10 kg to -g", "2 kg to -g"]), [("10000 g", None), ("2000 g", None)])
+        (args,), options = run.call_args
+        self.assertEqual(args[-2:], ["-f", "-"])
+        self.assertIn("10 kg to -g\n", options["input"])
+        self.assertFalse([argument for argument in args if "kg" in argument])
+
     def test_cancelled_index_build_keeps_the_old_index(self):
         self.fake_programs("fd", script=STUBBORN_PROGRAM)
         file_index(self.cache, ["/old"], [self.home])
