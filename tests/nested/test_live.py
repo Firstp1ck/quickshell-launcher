@@ -534,6 +534,44 @@ class UseTest(LiveTestCase):
         self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "sub/budget.txt")])
         self.wait_closed()
 
+    GONE = "This path no longer exists and is no longer suggested"
+
+    def meet_a_deleted_file(self):
+        """Press Enter on a file that was deleted after it was listed; return the query, which finds one more."""
+        report, other = self.documents / "report.txt", write_text(self.documents / "sub/old-report.txt", "")
+        file_index(self.home / ".cache/quickshell-launcher", [report, other], [self.documents])
+        query = self.only("report.txt")
+        self.open_launcher()
+        self.enter_menu("files")
+        self.assertEqual(self.type(query), 2)
+        self.session.run(["rm", "--", report], check=True)
+        self.session.press("Return")
+        self.wait_status(self.GONE)
+        self.assertEqual((self.state(), self.intents()), ("open", []))
+        return query
+
+    def test_a_deleted_file_is_not_offered_after_reopening(self):
+        query = self.meet_a_deleted_file()
+        self.launcher("toggle")
+        self.wait_closed()
+        self.open_launcher()
+        self.enter_menu("files")
+        self.assertEqual(self.type(query), 1)
+        self.session.press("Return")
+        self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "sub/old-report.txt")])
+        self.wait_closed()
+
+    def test_a_deleted_file_leaves_the_list_and_the_error_stays(self):
+        query = self.meet_a_deleted_file()
+        self.assertEqual(self.settle("files", query, after=self.generation, rows=1), 1)  # Without a key.
+        self.assertEqual((self.snapshot()["status"], self.snapshot()["selected"]), (self.GONE, 0))
+        self.evidence("files-deleted")
+        self.session.press("BackSpace")
+        self.settle("files", query[:-1])
+        self.assertEqual(self.type(query[-1], query), 1)
+        self.session.press("Return")
+        self.assertEqual(self.wait_intents()[0]["argv"], ["xdg-open", str(self.documents / "sub/old-report.txt")])
+
     def test_repositories(self):
         root = self.repositories("one", "two")
         self.open_launcher()

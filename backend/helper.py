@@ -358,7 +358,12 @@ class Helper:
                 # The window, and with it the status line, is already gone.
                 self.actions.notify(outcome.message)
             return True
-        send_effect(engine.carry_out(decision, self.actions))
+        outcome = engine.carry_out(decision, self.actions)
+        if outcome.path_gone:
+            self.search.check_paths = True  # Before the error, so that no query sent after it finds the path.
+        send_effect(outcome)
+        if outcome.path_gone:
+            self.stream.send("changed", modes=["files"])
         if decision.refresh_rates:
             with self.lock:
                 self.rates_announced = True

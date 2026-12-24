@@ -473,6 +473,23 @@ TestCase {
         stage.click(1)
         compare(ops(), ["activate"])
     }
+    function test_click_after_the_error_of_a_deleted_path() {
+        start()
+        enter("files")
+        tryCompare(app, "clicksIgnored", false)
+        stage.click(0)
+        compare(stage.next().op, "activate")
+        effect("error", {message: "gone"})
+        app.receive({event: "changed", modes: ["files"]})
+        compare(stage.next().op, "query")
+        rows(paths.slice(1))
+        compare(app.status, "gone")
+        stage.click(0)
+        compare(stage.sent, [])
+        tryCompare(app, "clicksIgnored", false)
+        stage.click(0)
+        compare(ops(), ["activate"])
+    }
     function test_click_after_a_completion_by_keyboard() {
         start()
         enter("calculator")

@@ -204,6 +204,23 @@ class FileTests(EngineTestCase):
         self.assertEqual({row.kind for row in rows}, {"path"})
         self.assertEqual([row.value for row in self.rows("files", "zbra")], ["/zebra"])
 
+    def test_paths_are_checked_once_one_was_found_gone(self):
+        kept = [self.touch(f"report-{number}/report") for number in range(25)]
+        # Shorter, so fzf ranks all of them before the ones that are still there.
+        gone = [self.home / f"report{number}" for number in range(100)]
+        file_index(self.cache, [*gone, *kept], [self.home])
+        self.assertFalse({row.value for row in self.rows("files", "report")} & {str(path) for path in kept})
+        search = SearchEngine()
+        search.check_paths = True
+        found = [row.value for row in self.rows("files", "report", search)]
+        self.assertEqual(len(set(found)), 20)
+        self.assertLessEqual(set(found), {str(path) for path in kept})
+        ranked = engine.fuzzy_matches("report", path=self.cache / "files.index", limit=1000)
+        self.assertEqual(found, [path for path in ranked if Path(path).exists()][:20])
+        # A path that is back is offered again.
+        write_text(gone[0], "")
+        self.assertIn(str(gone[0]), [row.value for row in self.rows("files", "report", search)])
+
     def test_titles_name_files_and_directories(self):
         report = self.touch("Documents/report.pdf")
         file_index(self.cache, [report, f"{report.parent}/"], [self.home])
@@ -724,7 +741,7 @@ class CarryOutTests(EngineTestCase):
         plain = self.root / "repos/plain"
         plain.mkdir()
         for row, message in (
-                (Suggestion("path", "", value=str(self.home / "gone")), "This path no longer exists; reopen to refresh suggestions"),
+                (Suggestion("path", "", value=str(self.home / "gone")), "This path no longer exists and is no longer suggested"),
                 (Suggestion("repo", "", value=str(self.home / "gone")), "This repository no longer exists; reopen to refresh"),
                 (Suggestion("repo", "", value=str(plain)), "This repository no longer exists; reopen to refresh"),
                 (Suggestion("clipboard", "", value="9"), "This clipboard entry has expired; search again")):

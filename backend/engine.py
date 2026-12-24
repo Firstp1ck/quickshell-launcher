@@ -10,6 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from difflib import get_close_matches
 import fcntl
+from itertools import islice
 import json
 import math
 import os
@@ -560,10 +561,13 @@ def fuzzy_matches(query, *, path=None, values=None, limit=20, cancelled=None):
         stop_process(process)
 
 
-def file_results(query, cancelled=None):
+def file_results(query, cancelled=None, existing=False):
+    """Return the best matches of the index; with `existing`, only those that are still on the disk."""
     if not query.strip() or not index_is_current():
         return []
-    return fuzzy_matches(query, path=resolve_paths().file_index, cancelled=cancelled)
+    # A deleted directory can leave many matches in a row, and live ones must still be found behind them.
+    paths = fuzzy_matches(query, path=resolve_paths().file_index, limit=1000 if existing else 20, cancelled=cancelled)
+    return list(islice((path for path in paths if not existing or Path(path).exists()), 20))
 
 
 UNIT_TARGETS = {
@@ -1011,6 +1015,9 @@ class SearchEngine:
         self.repositories = cached_repositories()
         self.repos_loading = False
         self.repo_error = ""
+        # Set once an activation found a listed path gone. The index is behind the disk then, and stays so
+        # for up to five minutes and the time of a build.
+        self.check_paths = False
 
     def set_applications(self, applications):
         # Tuple entries: desktop id, display name, description, icon. Gio stays in backend.apps.
@@ -1059,7 +1066,7 @@ class SearchEngine:
             return [Suggestion("web", f"Search the web: {text}", value=text)] if text else [
                 Suggestion("message", "Type a web search", "Opens DuckDuckGo in your default browser")]
         if mode == "files":
-            rows = [path_suggestion(path) for path in (recent_paths() if not text else file_results(text, cancelled))]
+            rows = [path_suggestion(path) for path in (recent_paths() if not text else file_results(text, cancelled, self.check_paths))]
             if not index_is_current():
                 rows.append(Suggestion("message", "Building file suggestions…", "The background file index will appear shortly"))
             elif not text and not rows:
@@ -1154,7 +1161,7 @@ class Decision:
     text   text; refresh_rates when a forced rate download must start as well
     close  suggestion, the row whose action runs; after_close when the caller must
            report the close before it calls carry_out
-    error  message
+    error  message; path_gone when the row was a path that no longer exists
     """
     effect: str
     mode: str = ""
@@ -1165,6 +1172,7 @@ class Decision:
     record_use: bool = False
     refresh_rates: bool = False
     after_close: bool = False
+    path_gone: bool = False
     suggestion: Suggestion | None = None
 
 
@@ -1185,6 +1193,10 @@ def decide(suggestion, key, mode):
     return Decision("close", suggestion=suggestion, after_close=suggestion.kind == "action")
 
 
+class PathGone(ValueError):
+    """The path of a row no longer exists."""
+
+
 def perform(suggestion, actions):
     """Run a row's action through an adapter from backend.actions and record path use."""
     if suggestion.kind in ("copy", "clipboard"):
@@ -1193,7 +1205,7 @@ def perform(suggestion, actions):
         actions.start_application(suggestion.value)
     elif suggestion.kind == "path":
         if not Path(suggestion.value).exists():
-            raise ValueError("This path no longer exists; reopen to refresh suggestions")
+            raise PathGone("This path no longer exists and is no longer suggested")
         actions.open_path(suggestion.value)
     elif suggestion.kind == "web":
         actions.web_search(suggestion.value)
@@ -1224,5 +1236,5 @@ def carry_out(decision, actions):
         try:
             perform(decision.suggestion, actions)
         except Exception as error:
-            return Decision("error", message=str(error))
+            return Decision("error", message=str(error), path_gone=isinstance(error, PathGone))
     return decision
