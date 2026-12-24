@@ -15,7 +15,7 @@ The launcher has two processes. The Quickshell interface draws the window and ha
 | `tests/` | Python tests, `tests/qml/` for the interface, `tests/nested/` for a real Hyprland, `tests/support/` for shared helpers |
 | `hypr/launcher.lua` | The optional Hyprland configuration, described in [docs/integration.md](docs/integration.md) |
 | `docs/` | The protocol, the integration guide, the inventory of the Wofi launcher and the catalog of user workflows that the exploratory reviews tested |
-| `plans/planned/` | The implementation plan with its decisions and requirements |
+| `plans/` | Plans in work are in `planned/`. A finished plan moves to `archive/`, which Git ignores |
 
 ## Protocol
 
